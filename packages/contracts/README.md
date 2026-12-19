@@ -1,0 +1,1 @@
+The authoritative strict plan schema is embedded at [plan.json](../../apps/api/internal/providers/plan.json). The mobile app uses a narrower Zod schema for safety. Run the contract parity test from apps/mobile after changing the tool registry.

@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tool",
+    "target",
+    "detail",
+    "at",
+    "language"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "enum": [
+        "open_app",
+        "open_settings",
+        "go_home",
+        "go_back",
+        "read_screen",
+        "scroll_down",
+        "speak_text",
+        "stop_assistant",
+        "ask_clarification",
+        "request_confirmation",
+        "cancel_task",
+        "search_contacts",
+        "open_dialer",
+        "draft_sms",
+        "draft_whatsapp_message",
+        "create_reminder",
+        "list_reminders",
+        "delete_reminder",
+        "create_alarm",
+        "open_google_maps",
+        "search_location",
+        "prepare_uber_ride",
+        "search_youtube",
+        "prepare_calendar_event",
+        "search_web",
+        "open_spotify",
+        "search_amazon",
+        "search_flipkart",
+        "search_blinkit",
+        "search_swiggy",
+        "search_zomato",
+        "explain_screen",
+        "translate_selected_text"
+      ]
+    },
+    "target": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string",
+      "enum": [
+        "hi-IN",
+        "en-IN",
+        "bn-IN"
+      ]
+    }
+  }
+}

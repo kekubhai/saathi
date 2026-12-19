@@ -1,0 +1,167 @@
+package dev.saathi.core
+
+import android.content.Context
+import android.content.Intent
+import android.location.Geocoder
+import android.os.SystemClock
+import android.provider.ContactsContract.CommonDataKinds.Phone
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.Executors
+
+class SaathiModule : Module() {
+    private val context: Context
+        get() = requireNotNull(appContext.reactContext).applicationContext
+
+    private val activity
+        get() = requireNotNull(appContext.currentActivity)
+
+    private val speech by lazy { Speech(context) }
+    private val offline by lazy { OfflineVoice() }
+    private val recorder = Executors.newSingleThreadExecutor()
+    private var picker: Promise? = null
+    private val prefs
+        get() = context.getSharedPreferences("bubble", 0)
+
+    override fun definition() = ModuleDefinition {
+        Name("Saathi")
+        Events("command")
+        OnCreate { AssistService.event = { sendEvent("command", mapOf("action" to it)) } }
+        OnActivityEntersBackground {
+            speech.cancelRecording()
+            offline.cancel()
+        }
+        OnDestroy {
+            AssistService.event = null
+            offline.cancel()
+            speech.close()
+            recorder.shutdownNow()
+        }
+        Function("takeTap") {
+            val time = AssistService.tapTime
+            AssistService.tapTime = 0
+            time > 0 && SystemClock.elapsedRealtime() - time < 5000
+        }
+        Function("end") {
+            speech.end()
+            offline.end()
+        }
+        Function("stop") {
+            speech.stop()
+            offline.cancel()
+            AssistService.current?.onInterrupt()
+        }
+        AsyncFunction("recognize") { lang: String, promise: Promise ->
+                check(activity.hasWindowFocus())
+                offline.start(context, lang, promise)
+            }
+            .runOnQueue(Queues.MAIN)
+        Function("connected") { AssistService.current != null }
+        Function("enabled") { prefs.getBoolean("enabled", false) }
+        AsyncFunction("visible") { app: String -> AssistService.current?.visible(app) == true }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("state") { state: String ->
+                AssistService.current?.status(state)
+                Unit
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("bubble") { on: Boolean, lang: String ->
+                prefs.edit().putString("lang", lang).putBoolean("enabled", on).apply()
+                AssistService.current?.show(on)
+                Unit
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("record") { promise: Promise ->
+                check(activity.hasWindowFocus())
+                speech.prepareRecording()
+                recorder.execute {
+                    try {
+                        promise.resolve(speech.record())
+                    } catch (_: Exception) {
+                        promise.reject(
+                            "MIC",
+                            "No clear speech. Check microphone access and retry.",
+                            null,
+                        )
+                    }
+                }
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("speak") { text: String, lang: String, rate: Double ->
+                speech.speak(text, lang, rate.toFloat())
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("play") { bytes: String -> speech.play(bytes) }
+        AsyncFunction("local") { op: String, body: String -> Local.run(context, op, body) }
+        AsyncFunction("launch") { tool: String, target: String, detail: String, at: Double ->
+                Actions.launch(activity, tool, target, detail, at.toLong())
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("leave") { activity.moveTaskToBack(true) }.runOnQueue(Queues.MAIN)
+        AsyncFunction("assist") { tool: String, lang: String ->
+                AssistService.current?.assist(tool, lang) ?: "Unavailable"
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("geocode") { query: String, promise: Promise ->
+            Thread {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val options =
+                            Geocoder(context)
+                                .getFromLocationName(query, 4)
+                                .orEmpty()
+                                .filter { it.hasLatitude() && it.hasLongitude() }
+                                .map {
+                                    mapOf(
+                                        "address" to (it.getAddressLine(0) ?: query),
+                                        "coords" to "${it.latitude},${it.longitude}",
+                                    )
+                                }
+                        promise.resolve(options)
+                    } catch (_: Exception) {
+                        promise.reject("GEO", "Check network and location spelling.", null)
+                    }
+                }
+                .start()
+        }
+        AsyncFunction("pick") { promise: Promise ->
+                check(picker == null)
+                activity.startActivityForResult(Intent(Intent.ACTION_PICK, Phone.CONTENT_URI), 7315)
+                picker = promise
+            }
+            .runOnQueue(Queues.MAIN)
+        OnActivityResult { _, result ->
+            if (result.requestCode == 7315) {
+                val pending = picker
+                picker = null
+                try {
+                    val contact =
+                        result.data?.data?.let { uri ->
+                            require(uri.authority == "com.android.contacts")
+                            context.contentResolver
+                                .query(
+                                    uri,
+                                    arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
+                                    null,
+                                    null,
+                                    null,
+                                )
+                                ?.use {
+                                    if (it.moveToFirst())
+                                        mapOf(
+                                            "name" to it.getString(0),
+                                            "value" to Actions.phone(it.getString(1)),
+                                        )
+                                    else null
+                                }
+                        }
+                    pending?.resolve(contact)
+                } catch (_: Exception) {
+                    pending?.reject("PICK", "Choose a contact with a valid phone number.", null)
+                }
+            }
+        }
+    }
+}

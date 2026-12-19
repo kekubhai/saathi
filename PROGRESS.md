@@ -1,0 +1,61 @@
+# Saathi build log
+The project started in an empty Windows workspace. JDK 17, Android 36, CMake 3.22.1 and NDK 27.1.12297006 are installed under ignored .tools on this machine. No provider keys were supplied. The development API runs with explicit mocks. No external deployment or publication.
+
+## Phase 1 · Foundation
+
+Created apps/mobile/app, components, assets, app.config.ts, eas.json, plugins/android.js, package and lock files, apps/api/go.mod, go.sum, cmd/server and both environment examples. Expo 55, React Native 0.83.10 and React 19.2.0. Onboarding and the home, family, memory, reminder and settings views share a typed theme. Tested prebuild, Expo dependency verification, TypeScript and Metro Android export successfully. Visual review and TalkBack are pending. Use APP_NAME and EXPO_PUBLIC_API_URL. See the exact shared commands below.
+
+## Phase 2 · Voice and reasoning
+
+Created internal/providers, plan.json, services/native.ts, services/assistant.ts, services/policy.ts and Kotlin Speech and OfflineVoice. Added foreground WAV recording, Sarvam REST, Gemini and OpenAI structured reasoning, native playback and on-device recognition, text input, conversation and interruption. Go fixtures and mocked mobile tests passed. Live keys and phone required to validate audio, voices and model behavior. Set ENABLE_MOCK_PROVIDERS=true to simulate a fixed transcript. For live mode configure SARVAM_API_KEY, the selected reasoning key, model variables, rates and daily budget in apps/api/.env. Provider audio streaming remains pending.
+
+## Phase 3 · Android actions
+
+Created modules/saathi with Actions, SaathiModule, Gradle configuration, AndroidManifest and Expo registration. Implemented phone picker, draft composer, dialer, Maps, YouTube, Uber, calendar and clock handoffs. Mock dispatch, alias, ambiguity and cancellation tests passed. Destination apps, real address resolution and foreground state need a phone. No geocoding key required by the app. See the shared build command.
+
+## Phase 4 · Accessibility
+
+Added AssistService, res/xml/assist.xml, service disclosure, floating button, stop, quick menu, local screen reading and navigation. Mock bridge test passed. Permission revocation, app-specific layouts, bubble positioning and speech require device testing. Full conversation opens in the foreground activity. No screen upload, OCR, arbitrary taps or blanket accessibility-tool eligibility. No additional environment variables.
+
+## Phase 5 · Local data
+
+Added Memory, Due and MigrationTest. Room stores phone-selected aliases, saved addresses, preferences, opt-in messages and reminders. AlarmManager and WorkManager request inexact notifications. Duplicate prevention tested with mocks. The synthetic migration, notification channel, reboot, snooze and erasure require an Android test target. No cloud personal database or local environment variables required.
+
+## Phase 6 · Reliability
+
+Added server and provider Go tests, React Native tests, contract parity checks, ActionsTest and migrations/001_usage.sql. Go tests and vet passed, including real HTTP handlers with fixture transports, WebSocket flow, quota isolation, validation and cancellation. All 18 Jest tests passed, including multilingual commands, foreground verification and a Stop component test. The Gradle Kotlin unit test passed with zero skips. Docker Compose configuration validation passed. The Docker engine is offline. PostgreSQL usage accounting is unverified. Configure DATABASE_URL for persistence, API_TOKEN for authentication, optionally ADDITIONAL_API_TOKENS. Live and device tests are pending.
+
+## Phase 7 · Delivery
+
+Created README, docs, android-env.ps1, Dockerfile and Compose configuration. Prebuild, TypeScript, Metro bundle export and local server health, readiness and mock interpretation passed. A synthetic WAV returned the fixed mock transcript and expected structured plan. Mock synthesis requested device speech. Initial NDK and module version errors were fixed. Gradle assembled an ARM64 development APK in apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk. Android apksigner verified the v2 signature. The packaged manifest includes the service and reminder receiver. Expo autolinking includes SaathiModule. The APK targets SDK 36 with minimum SDK 24 and requires Metro. The debug variant permits cleartext and declares SYSTEM_ALERT_WINDOW for development tooling. The assistant uses an accessibility overlay. Release manifest verification, device matrix, production signing, privacy review and Play approval are pending. No physical device, emulator, live provider or Neon test has been completed.
+
+## Shared commands for all phases
+
+From the repository root in PowerShell, use separate terminals. Commands assume npm dependencies have been installed with `npm.cmd ci` in apps/mobile.
+
+```powershell
+Set-Location apps/api
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+go test -count=1 ./...
+go vet ./...
+go run ./cmd/server
+```
+
+```powershell
+. .\android-env.ps1
+Set-Location apps/mobile
+npm.cmd run typecheck
+npm.cmd test
+npx.cmd expo install --check
+npx.cmd expo prebuild -p android --no-install
+Set-Location android
+.\gradlew.bat :saathi:testDebugUnitTest :app:assembleDebug --max-workers=3 "-PreactNativeArchitectures=arm64-v8a"
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb reverse tcp:8080 tcp:8080
+adb reverse tcp:8081 tcp:8081
+Set-Location ..
+$env:EXPO_PUBLIC_API_URL='http://127.0.0.1:8080'
+npm.cmd start -- --localhost
+```
+
+For emulator networking and hosted database configuration see [setup](docs/setup.md). For verification boundaries see [testing](docs/testing.md).
