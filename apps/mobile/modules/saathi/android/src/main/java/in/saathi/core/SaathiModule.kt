@@ -9,7 +9,6 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import java.util.concurrent.Executors
 
 class SaathiModule : Module() {
     private val context: Context
@@ -20,7 +19,6 @@ class SaathiModule : Module() {
 
     private val speech by lazy { Speech(context) }
     private val offline by lazy { Listener { sendEvent("voice", it) } }
-    private val recorder = Executors.newSingleThreadExecutor()
     private var picker: Promise? = null
     private val prefs
         get() = context.getSharedPreferences("bubble", 0)
@@ -29,23 +27,25 @@ class SaathiModule : Module() {
         Name("Saathi")
         Events("command", "voice")
         OnCreate { AssistService.event = { sendEvent("command", mapOf("action" to it)) } }
+        OnActivityEntersForeground { AssistService.foreground(true) }
         OnActivityEntersBackground {
-            speech.cancelRecording()
+            AssistService.foreground(false)
             offline.cancel()
         }
         OnDestroy {
             AssistService.event = null
+            AssistService.foreground(false)
             offline.cancel()
             speech.close()
-            recorder.shutdownNow()
         }
         Function("takeTap") {
             val time = AssistService.tapTime
-            AssistService.tapTime = 0
-            time > 0 && SystemClock.elapsedRealtime() - time < 5000
+            if (appContext.currentActivity?.hasWindowFocus() == true) {
+                AssistService.tapTime = 0
+                time > 0 && SystemClock.elapsedRealtime() - time < 5000
+            } else false
         }
         Function("end") {
-            speech.end()
             offline.end()
         }
         Function("stop") {
@@ -55,7 +55,10 @@ class SaathiModule : Module() {
         }
         AsyncFunction("recognize") { lang: String, online: Boolean, promise: Promise ->
                 check(activity.hasWindowFocus())
-                offline.start(context, lang, online, promise)
+                offline.start(context, lang, online) { code, text ->
+                    if (text != null) promise.resolve(text)
+                    else promise.reject(code, "Speech: $code", null)
+                }
             }
             .runOnQueue(Queues.MAIN)
         Function("connected") { AssistService.current != null }
@@ -67,33 +70,19 @@ class SaathiModule : Module() {
                 Unit
             }
             .runOnQueue(Queues.MAIN)
-        AsyncFunction("bubble") { on: Boolean, lang: String ->
-                prefs.edit().putString("lang", lang).putBoolean("enabled", on).apply()
+        AsyncFunction("bubble") { on: Boolean, lang: String, reduce: Boolean ->
+                prefs.edit().putString("lang", lang).putBoolean("enabled", on).putBoolean("reduce", reduce).apply()
                 AssistService.current?.show(on)
                 Unit
             }
             .runOnQueue(Queues.MAIN)
-        AsyncFunction("record") { promise: Promise ->
-                check(activity.hasWindowFocus())
-                speech.prepareRecording()
-                recorder.execute {
-                    try {
-                        promise.resolve(speech.record())
-                    } catch (_: Exception) {
-                        promise.reject(
-                            "MIC",
-                            "No clear speech. Check microphone access and retry.",
-                            null,
-                        )
-                    }
+        AsyncFunction("speak") { text: String, lang: String, rate: Double, promise: Promise ->
+                speech.speak(text, lang, rate.toFloat()) { ok ->
+                    if (ok) promise.resolve(null)
+                    else promise.reject("VOICE", "Install an offline voice for this language.", null)
                 }
             }
             .runOnQueue(Queues.MAIN)
-        AsyncFunction("speak") { text: String, lang: String, rate: Double ->
-                speech.speak(text, lang, rate.toFloat())
-            }
-            .runOnQueue(Queues.MAIN)
-        AsyncFunction("play") { bytes: String -> speech.play(bytes) }
         AsyncFunction("local") { op: String, body: String -> Local.run(context, op, body) }
         AsyncFunction("launch") { tool: String, target: String, detail: String, at: Double ->
                 Actions.launch(activity, tool, target, detail, at.toLong())

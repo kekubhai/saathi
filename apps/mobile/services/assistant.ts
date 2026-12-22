@@ -1,10 +1,7 @@
 import { PermissionsAndroid, Platform } from "react-native";
-import { create } from "zustand";
 import { quiet } from "./voice";
-import { z } from "zod";
-import { toByteArray } from "base64-js";
+import { textEngine } from "./ai";
 import {
-  api,
   native,
   useMemory,
   db,
@@ -21,42 +18,23 @@ import {
   phoneTools,
   policy,
   reminderID,
-  Runs,
-  schema,
   unsafe,
-  type Language,
-  type Plan,
 } from "./policy";
-type Turn = { role: string; text: string; private?: boolean };
-type Pending = {
-  p: Plan;
-  cloud: boolean;
-  contact?: Contact;
-  places?: Place[];
-  place?: Place;
-  step:
-    | "confirm"
-    | "destination"
-    | "contact"
-    | "body"
-    | "location"
-    | "choice"
-    | "question";
-};
-type State = {
-  phase: string;
-  spokenLanguage?: Language;
-  turns: Turn[];
-  pending?: Pending;
-  notice?: string;
-  /** This phone has no offline speech. Ask before using its speech service. */
-  offer?: boolean;
-  /** Another app was opened, so start fresh when the user comes back. */
-  launched?: boolean;
-};
-export const useAssistant = create<State>(() => ({ phase: "Idle", turns: [] }));
-const set = useAssistant.setState;
-const runs = new Runs();
+import { SentenceQueue } from "./stream";
+import {
+  useAssistant,
+  set,
+  runs,
+  resetSession,
+  phase,
+  displayPhase,
+  type Pending,
+} from "./session";
+export { useAssistant } from "./session";
+useAssistant.subscribe((next, prev) => {
+  if (displayPhase(next) !== displayPhase(prev))
+    void native.state(displayPhase(next));
+});
 const prefs = () => useMemory.getState().prefs;
 const cloudEnabled = () => canUseCloud && prefs().cloud === "on";
 export const preferredLanguage = () =>
@@ -67,10 +45,6 @@ export function words(en: string, hi: string, bn: string) {
   return lang() === "bn-IN" ? bn : lang() === "hi-IN" ? hi : en;
 }
 const rate = () => Number(prefs().rate ?? 1);
-function phase(phase: string) {
-  set({ phase });
-  void native.state(phase);
-}
 function turn(role: string, text: string, privateData = false) {
   set((s) => ({
     turns: [...s.turns.slice(-15), { role, text, private: privateData }],
@@ -81,55 +55,24 @@ function turn(role: string, text: string, privateData = false) {
     );
 }
 export function stop(clear = false) {
-  runs.cancel();
+  resetSession(clear);
   native.stop();
   quiet();
-  phase("Idle");
-  set({
-    offer: undefined,
-    launched: undefined,
-    pending: undefined,
-    spokenLanguage: undefined,
-    ...(clear ? { turns: [], notice: undefined } : {}),
-  });
 }
 function check(signal: AbortSignal) {
   if (signal.aborted) throw Error("cancelled");
 }
-export async function playback(
-  text: string,
-  signal?: AbortSignal,
-  privateData = true,
-) {
-  const s = signal ?? runs.start();
+export async function playback(text: string, signal = runs.start()) {
+  if (signal.aborted) return;
   native.stop();
-  if (!privateData && prefs().voice !== "device" && cloudEnabled()) {
-    try {
-      const v = await api(
-        "speech/synthesize",
-        z.object({
-          audio: z.string().optional(),
-          mock: z.boolean().optional(),
-        }),
-        s,
-        {
-          text,
-          language: lang(),
-          speaker: prefs().voice ?? "shubh",
-          pace: rate(),
-        },
-      );
-      check(s);
-      if (v.audio) {
-        await native.play(v.audio);
-        return;
-      }
-    } catch {
-      if (!s.aborted)
-        set({ notice: "Cloud speech unavailable · Using device voice" });
+  set({ speaking: true });
+  try {
+    await native.speak(text, lang(), rate());
+  } finally {
+    if (!signal.aborted) {
+      set({ speaking: false });
     }
   }
-  if (!s.aborted) await native.speak(text, lang(), rate());
 }
 function reply(
   signal: AbortSignal,
@@ -142,7 +85,7 @@ function reply(
   turn("assistant", text, privateData);
   set({ pending });
   phase(error ? "Error" : pending ? "Confirm" : "Completed");
-  void playback(text, signal, privateData).catch(() => {
+  void playback(text, signal).catch(() => {
     if (!signal.aborted)
       set({ notice: "Install an offline voice in Android settings." });
   });
@@ -178,6 +121,7 @@ export async function mic() {
   }
   const s = runs.start();
   native.stop();
+  set({ speaking: false, partial: "" });
   try {
     if (
       (await PermissionsAndroid.request(
@@ -197,38 +141,11 @@ export async function mic() {
     quiet();
     set({ offer: undefined, notice: undefined });
     phase("Listening");
-    if (!cloudEnabled()) {
-      const text = await native.recognize(lang(), prefs().online === "on");
-      check(s);
-      quiet(text);
-      await submit(text);
-      return;
-    }
-    const raw = await native.record();
+    // Android returns the final transcript. Partial words stay in the UI.
+    const text = await native.recognize(lang(), prefs().online === "on");
     check(s);
-    phase("Transcribing");
-    const result = await api(
-      "speech/transcribe",
-      z.object({
-        transcript: z.string().min(1).max(500),
-        mock: z.boolean(),
-        language: z.string(),
-      }),
-      s,
-      toByteArray(raw),
-    );
-    check(s);
-    if (result.mock)
-      set({
-        notice: "MOCK · Fixed transcript “Open YouTube”, regardless of audio",
-      });
-    await submit(
-      result.transcript,
-      result.mock,
-      undefined,
-      undefined,
-      result.mock ? undefined : languages.find((v) => v === result.language),
-    );
+    quiet(text);
+    await submit(text);
   } catch (e) {
     if (s.aborted) return;
     const listening = useAssistant.getState().phase === "Listening";
@@ -238,19 +155,13 @@ export async function mic() {
       stop();
       return;
     }
-    if (listening && !cloudEnabled()) {
+    if (listening) {
       const offer = code === "OFFLINE" && prefs().online !== "on";
       reply(s, trouble(code), undefined, true, true);
       set({ offer });
       return;
     }
-    reply(
-      s,
-      listening ? "No clear speech. Tap to retry or type." : offline(),
-      undefined,
-      true,
-      true,
-    );
+    reply(s, offline(), undefined, true, true);
   }
 }
 function trouble(code?: string) {
@@ -296,10 +207,8 @@ function summary({ p, contact, place }: Pending) {
 }
 export async function submit(
   input: string,
-  mock = false,
   selected?: Place,
   picked?: Contact,
-  detected?: Language,
 ) {
   const text = input.trim();
   if (!text) return;
@@ -308,7 +217,10 @@ export async function submit(
   native.stop();
   set({
     pending: undefined,
-    spokenLanguage: detected ?? (previous ? lang() : undefined),
+    spokenLanguage: previous ? lang() : undefined,
+    speaking: false,
+    partial: "",
+    notice: undefined,
   });
   const say = (t: string, next?: Pending, personal = true) =>
     reply(s, t, next, personal);
@@ -335,7 +247,7 @@ export async function submit(
       );
     let pending: Pending | undefined;
     let approved = false;
-    if (previous && previous.step === "confirm" && yes && !mock) {
+    if (previous && previous.step === "confirm" && yes) {
       pending = previous;
       approved = true;
     } else if (previous && selected && previous.places?.includes(selected)) {
@@ -355,7 +267,7 @@ export async function submit(
         },
       };
     } else if (matched) {
-      pending = { p: matched, cloud: mock, step: "confirm" };
+      pending = { p: matched, cloud: false, step: "confirm" };
     } else {
       if (!cloudEnabled()) {
         say(
@@ -367,22 +279,62 @@ export async function submit(
         );
         return;
       }
-      const { plan, mock: demo } = await api(
-        "assistant/interpret",
-        z.object({ plan: schema, mock: z.boolean() }),
+      let spoken = "";
+      const history = useAssistant.getState().context;
+      const queue = new SentenceQueue(
         s,
+        async (sentence) => {
+          set({ speaking: true });
+          try {
+            await native.speak(sentence, lang(), rate());
+          } finally {
+            if (!s.aborted) set({ speaking: false });
+          }
+        },
+        () =>
+          set({
+            speaking: false,
+            notice: "Install an offline voice in Android settings.",
+          }),
+      );
+      const { plan, mock: demo } = await textEngine.respond(
         {
           text,
           language: lang(),
           pending: previous?.p.tool ?? "",
+          history,
           now:
             new Date().toLocaleString("sv-SE") +
             " " +
             Intl.DateTimeFormat().resolvedOptions().timeZone,
         },
+        s,
+        (sentence) => {
+          check(s);
+          spoken += sentence;
+          set({ partial: spoken });
+          queue.push(sentence);
+        },
       );
       check(s);
-      if (demo) set({ notice: "MOCK · Limited example commands" });
+      if (plan.tool === "answer" && policy(plan, true) === "allow" && !demo) {
+        set({
+          context: [...history, { question: text, answer: plan.detail }].slice(
+            -2,
+          ),
+        });
+        if (spoken) {
+          turn("assistant", plan.detail, true);
+          set({ partial: "", spokenLanguage: plan.language });
+          phase("Completed");
+          await queue.drain();
+          check(s);
+          set({ speaking: false });
+          return;
+        }
+      }
+      if (demo)
+        set({ notice: "Demo mode · Configure a provider key on the server." });
       pending = { p: plan, cloud: true, step: "confirm" };
     }
     const p = pending.p;
@@ -391,17 +343,23 @@ export async function submit(
       say("For safety, please do that directly.");
       return;
     }
+    if (p.tool === "answer") {
+      set({ spokenLanguage: p.language });
+      say(p.detail);
+      return;
+    }
     if (["cancel_task", "stop_assistant"].includes(p.tool)) {
       stop();
       return;
     }
     if (["ask_clarification", "request_confirmation"].includes(p.tool)) {
       say(
-        words(
-          "Please rephrase with the app name and action.",
-          "ऐप का नाम और काम बताइए।",
-          "অ্যাপের নাম আর কাজ বলুন।",
-        ),
+        p.detail.trim() ||
+          words(
+            "Please rephrase with the app name and action.",
+            "ऐप का नाम और काम बताइए।",
+            "অ্যাপের নাম আর কাজ বলুন।",
+          ),
         { ...pending, step: "question" },
       );
       return;
@@ -650,18 +608,22 @@ export async function submit(
       false,
     );
   } catch (e) {
-    if (!s.aborted)
-      reply(
-        s,
-        e instanceof Error &&
-          /^(Check provider|Check access|Daily limit)/.test(e.message)
-          ? e.message
-          : useAssistant.getState().phase === "Thinking"
-            ? offline()
-            : unavailable(),
-        undefined,
-        true,
-        true,
-      );
+    if (s.aborted) return;
+    // A broken stream cannot keep speaking after the error or dispatch a tool.
+    const recovery = runs.start();
+    native.stop();
+    set({ partial: "", speaking: false });
+    reply(
+      recovery,
+      e instanceof Error &&
+        /^(Check provider|Check access|Daily limit)/.test(e.message)
+        ? e.message
+        : useAssistant.getState().phase === "Thinking"
+          ? offline()
+          : unavailable(),
+      undefined,
+      true,
+      true,
+    );
   }
 }

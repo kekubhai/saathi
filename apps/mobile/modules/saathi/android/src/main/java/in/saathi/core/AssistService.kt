@@ -8,13 +8,18 @@ import android.graphics.drawable.GradientDrawable
 import android.view.*
 import android.view.accessibility.*
 import android.widget.*
-import kotlin.math.abs
+import android.os.Build
 
 class AssistService : AccessibilityService() {
     companion object {
         @Volatile var current: AssistService? = null
         @Volatile var event: ((String) -> Unit)? = null
         @Volatile var tapTime = 0L
+        @Volatile var inApp = false
+        fun foreground(active: Boolean) {
+            inApp = active
+            android.os.Handler(android.os.Looper.getMainLooper()).post { current?.refresh() }
+        }
     }
 
     private val wm by lazy { requireNotNull(getSystemService(WindowManager::class.java)) }
@@ -22,7 +27,7 @@ class AssistService : AccessibilityService() {
     private val prefs by lazy { getSharedPreferences("bubble", 0) }
     private val voice by lazy { Speech(applicationContext) }
     private var overlay: LinearLayout? = null
-    private var badge: TextView? = null
+    private var badge: VoicePill? = null
     private var state = "Idle"
     private var foreground = ""
 
@@ -49,6 +54,7 @@ class AssistService : AccessibilityService() {
         if (e?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             foreground = e.packageName?.toString().orEmpty()
             if (foreground !in Actions.apps.values) voice.stop()
+            refresh()
         }
     }
 
@@ -69,17 +75,25 @@ class AssistService : AccessibilityService() {
         badge = null
     }
 
+    private val busy get() = state in setOf("Listening", "Thinking", "Observing", "Performing", "Speaking")
+
     fun status(s: String) {
         state = s
-        badge?.text = if (s == "Idle") "◉" else if (s == "Listening") "MIC" else s.take(3)
-        badge?.contentDescription = "Assistant • $s. Tap to talk, hold for options"
+        badge?.update(s, busy)
+    }
+
+    fun refresh() {
+        val view = overlay ?: return
+        val visible = !inApp && !lock.isDeviceLocked
+        if (visible && view.visibility != View.VISIBLE) badge?.pop()
+        view.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     fun show(enabled: Boolean) {
         hide()
         prefs.edit().putBoolean("enabled", enabled).apply()
         if (!enabled) return
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         val params =
             WindowManager.LayoutParams(
                     -2,
@@ -89,9 +103,12 @@ class AssistService : AccessibilityService() {
                     PixelFormat.TRANSLUCENT,
                 )
                 .apply {
-                    gravity = Gravity.TOP or Gravity.LEFT
-                    x = prefs.getInt("x", 0)
-                    y = prefs.getInt("y", dp(180))
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = dp(4)
+                    if (Build.VERSION.SDK_INT >= 28)
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                    if (Build.VERSION.SDK_INT >= 30)
+                        setFitInsetsTypes(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 }
         fun button(label: String, run: () -> Unit): TextView {
             val b =
@@ -102,110 +119,63 @@ class AssistService : AccessibilityService() {
                     setTextColor(-1)
                     background =
                         GradientDrawable().apply {
-                            setColor(0xff176b52.toInt())
+                            setColor(0xff10281f.toInt())
                             cornerRadius = dp(30).toFloat()
                         }
-                    minWidth = dp(60)
-                    minHeight = dp(60)
+                    minWidth = dp(154)
+                    minHeight = dp(48)
                     setPadding(dp(8), 0, dp(8), 0)
                     setOnClickListener { run() }
                 }
             layout.addView(b)
             return b
         }
-        val mic =
-            button("◉") {
-                if (
-                    state in
-                        listOf("Listening", "Thinking", "Performing", "Transcribing", "Confirm")
-                ) {
-                    event?.invoke("stop")
-                } else if (!lock.isDeviceLocked) {
-                    tapTime = android.os.SystemClock.elapsedRealtime()
-                    packageManager.getLaunchIntentForPackage(packageName)?.let {
-                        startActivity(
-                            it.addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            )
-                        )
-                    }
-                    event?.invoke("listen")
-                }
-            }
+        val mic = VoicePill(this)
+        mic.reduceMotion = prefs.getBoolean("reduce", false)
+        layout.addView(mic)
         badge = mic
         status(state)
         fun expand(open: Boolean) {
             for (i in 1 until layout.childCount) layout.getChildAt(i).visibility =
                 if (open) View.VISIBLE else View.GONE
+            if (open) mic.pop()
         }
-        button("Read aloud") { status(assist("read_screen", prefs.getString("lang", "en-IN")!!)) }
-        button("Stop") {
+        fun stopSession() {
+            tapTime = 0
             voice.stop()
             event?.invoke("stop")
             status("Idle")
+            expand(false)
         }
-        button("Minimize") { expand(false) }
-        button("Close") {
-            voice.stop()
-            event?.invoke("stop")
-            show(false)
-        }
-        expand(false)
-        mic.setOnLongClickListener {
-            expand(true)
-            true
-        }
-        var sx = 0f
-        var sy = 0f
-        var x = 0
-        var y = 0
-        var drag = false
-        mic.setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    sx = e.rawX
-                    sy = e.rawY
-                    x = params.x
-                    y = params.y
-                    drag = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (abs(e.rawX - sx) + abs(e.rawY - sy) > dp(10)) drag = true
-                    if (drag) {
-                        v.cancelLongPress()
-                        v.isPressed = false
-                        params.x = (x + e.rawX - sx).toInt().coerceAtLeast(0)
-                        params.y =
-                            (y + e.rawY - sy)
-                                .toInt()
-                                .coerceIn(
-                                    0,
-                                    maxOf(0, resources.displayMetrics.heightPixels - layout.height),
-                                )
-                        wm.updateViewLayout(layout, params)
+        mic.setOnClickListener {
+            expand(false)
+            if (busy) stopSession()
+            else if (!lock.isDeviceLocked) {
+                packageManager.getLaunchIntentForPackage(packageName)?.let {
+                    tapTime = android.os.SystemClock.elapsedRealtime()
+                    try {
+                        startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                        event?.invoke("listen")
+                    } catch (_: Exception) {
+                        tapTime = 0
+                        status("Error")
                     }
                 }
-                MotionEvent.ACTION_UP ->
-                    if (drag) {
-                        val right = resources.displayMetrics.widthPixels - layout.width
-                        val end = if (params.x > right / 2) right else 0
-                        prefs.edit().putInt("x", end).putInt("y", params.y).apply()
-                        android.animation.ValueAnimator.ofInt(params.x, end).apply {
-                            duration = 160
-                            addUpdateListener {
-                                if (layout.isAttachedToWindow) {
-                                    params.x = it.animatedValue as Int
-                                    wm.updateViewLayout(layout, params)
-                                }
-                            }
-                            start()
-                        }
-                    }
             }
-            drag
         }
+        button("Read aloud") {
+            expand(false)
+            if (assist("read_screen", prefs.getString("lang", "en-IN")!!) != "Requested")
+                status("Error")
+        }
+        button("Stop") { stopSession() }
+        button("Minimize") { expand(false) }
+        button("Hide notch") { stopSession(); show(false) }
+        expand(false)
+        mic.setOnLongClickListener { expand(true); true }
         wm.addView(layout, params)
         overlay = layout
+        refresh()
     }
 
     private data class Element(
@@ -266,7 +236,10 @@ class AssistService : AccessibilityService() {
                             .distinct()
                             .joinToString(". ")
                     if (text.isBlank()) return "Unavailable"
-                    voice.speak(text, lang, 1f)
+                    status("Speaking")
+                    voice.speak(text, lang, 1f) { ok ->
+                        if (state == "Speaking") status(if (ok) "Idle" else "Error")
+                    }
                     true
                 }
                 else -> false

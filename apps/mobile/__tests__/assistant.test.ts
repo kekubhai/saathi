@@ -6,7 +6,7 @@ jest.mock("expo-modules-core", () => ({
   requireNativeModule: () => ({
     stop: jest.fn(),
     end: jest.fn(),
-    record: jest.fn(),
+
     recognize: jest.fn(),
     state: jest.fn(),
     speak: jest.fn(async () => {}),
@@ -131,7 +131,7 @@ test("ambiguous Uber destination and review", async () => {
   expect(state().pending?.step).toBe("destination");
   await submit("Howrah Station");
   expect(state().pending?.step).toBe("choice");
-  await submit("Choose", false, place);
+  await submit("Choose", place);
   expect(launch).not.toHaveBeenCalled();
   await submit("haan");
   expect(launch).toHaveBeenCalledWith(
@@ -186,7 +186,7 @@ test("cancellation during geocoding", async () => {
 test("denied microphone", async () => {
   jest.spyOn(PermissionsAndroid, "request").mockResolvedValue("denied");
   await mic();
-  expect(native.record).not.toHaveBeenCalled();
+  expect(native.recognize).not.toHaveBeenCalled();
   expect(last()).toMatch(/denied/);
 });
 test("on-device voice never uploads audio", async () => {
@@ -197,19 +197,73 @@ test("on-device voice never uploads audio", async () => {
   expect(api).not.toHaveBeenCalled();
   expect(launch).toHaveBeenCalledWith("open_app", "youtube", "", 0);
 });
-test("mock transcript requires deliberate confirmation", async () => {
+const answer: import("../services/policy").Plan = {
+  tool: "answer",
+  detail: "Air scatters blue light.",
+  language: "en-IN",
+  target: "",
+  at: "",
+};
+test("voice uses Android recognition, sends only text and reads the AI answer locally", async () => {
   jest.spyOn(PermissionsAndroid, "request").mockResolvedValue("granted");
-  jest.mocked(native.record).mockResolvedValue("YWJj");
-  jest.mocked(api).mockResolvedValueOnce({
-    mock: true,
-    language: "en-IN",
-    transcript: "Open YouTube",
-  });
+  jest.mocked(native.recognize).mockResolvedValue("Why is the sky blue?");
+  jest.mocked(api).mockResolvedValueOnce({ mock: false, plan: answer });
   await mic();
+  expect(native.recognize).toHaveBeenCalledWith("en-IN", false);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledWith(
+    "assistant/stream",
+    expect.anything(),
+    expect.anything(),
+    {
+      text: "Why is the sky blue?",
+      language: "en-IN",
+      pending: "",
+      now: expect.any(String),
+      history: [],
+    },
+    expect.any(Function),
+  );
+  expect(native.speak).toHaveBeenCalledWith(answer.detail, "en-IN", 1);
+  expect(last()).toBe(answer.detail);
+  expect(launch).not.toHaveBeenCalled();
+  expect(state().pending).toBeUndefined();
+});
+test("AI actions still require explicit consent", async () => {
+  jest
+    .mocked(api)
+    .mockResolvedValueOnce({
+      mock: false,
+      plan: local("open youtube", "en-IN"),
+    });
+  await submit("I would like to watch videos");
   expect(launch).not.toHaveBeenCalled();
   expect(state().pending?.step).toBe("confirm");
   await submit("yes");
   expect(launch).toHaveBeenCalledTimes(1);
+});
+test("stop discards late AI replies", async () => {
+  let finish!: (value: unknown) => void;
+  jest.mocked(api).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const running = submit("Why is the sky blue?");
+  stop();
+  finish({ mock: false, plan: answer });
+  await running;
+  expect(native.speak).not.toHaveBeenCalled();
+  expect(state().phase).toBe("Idle");
+});
+test("no action payloads or private codes in direct answers", () => {
+  for (const detail of [
+    { detail: "OTP 1234" },
+    { target: "maps" },
+    { detail: "" },
+  ]) {
+    expect(policy({ ...answer, ...detail }, true)).toBe("deny");
+  }
 });
 test("sensitive and injected commands", async () => {
   await submit("Enter UPI PIN");
@@ -227,4 +281,39 @@ test("malformed plans and remote accessibility rejected", () => {
     { target: "password" },
   ])
     expect(schema.safeParse({ ...p, ...override }).success).toBe(false);
+});
+
+test("speaks before final response, never repeats it, retains only recent AI exchanges", async () => {
+  let finish!: (result: unknown) => void;
+  jest
+    .mocked(api)
+    .mockImplementationOnce(
+      async (_path, _schema, _signal, _body, onSentence) => {
+        onSentence!(answer.detail);
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+  const task = submit("Why is the sky blue?");
+  await Promise.resolve();
+  expect(native.speak).toHaveBeenCalledWith(answer.detail, "en-IN", 1);
+  expect(state().partial).toBe(answer.detail);
+  finish({ plan: answer, mock: false });
+  await task;
+  expect(native.speak).toHaveBeenCalledTimes(1);
+  expect(state().speaking).toBe(false);
+  for (const prompt of ["Explain again", "And then?"]) {
+    jest.mocked(api).mockResolvedValueOnce({ plan: answer, mock: false });
+    await submit(prompt);
+  }
+  expect(jest.mocked(api).mock.calls[1]?.[3]).toMatchObject({
+    history: [{ question: "Why is the sky blue?", answer: answer.detail }],
+  });
+  expect(state().context.map((x) => x.question)).toEqual([
+    "Explain again",
+    "And then?",
+  ]);
+  stop(true);
+  expect(state().context).toEqual([]);
 });
