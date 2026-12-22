@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect } from "react";
+import React, { createContext, useContext } from "react";
 import {
   Text,
   Pressable,
@@ -7,13 +7,6 @@ import {
   StyleSheet,
   type TextInputProps,
 } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-  cancelAnimation,
-} from "react-native-reanimated";
 export const day = {
   bg: "#F8F8F4",
   ink: "#18241F",
@@ -130,46 +123,5 @@ export function Field(props: TextInputProps) {
         borderWidth: 1,
       }}
     />
-  );
-}
-function Bar({ index, active }: { index: number; active: boolean }) {
-  const h = useSharedValue(1);
-  useEffect(() => {
-    h.value = active
-      ? withRepeat(
-          withTiming(2.3, { duration: 240 + (index % 4) * 87 }),
-          -1,
-          true,
-        )
-      : 1;
-    return () => cancelAnimation(h);
-  }, [active, h, index]);
-  const animation = useAnimatedStyle(() => ({
-    transform: [{ scaleY: h.value }],
-  }));
-  const c = useContext(Theme);
-  return (
-    <Animated.View
-      style={[
-        {
-          width: 5,
-          height: [6, 11, 20, 13, 25, 17, 9, 16, 7][index],
-          borderRadius: 5,
-          backgroundColor: c.green,
-        },
-        animation,
-      ]}
-    />
-  );
-}
-export function Wave({ active }: { active: boolean }) {
-  return (
-    <View
-      style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 54 }}
-    >
-      {Array.from({ length: 9 }, (_, i) => (
-        <Bar key={i} index={i} active={active} />
-      ))}
-    </View>
   );
 }

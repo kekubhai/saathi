@@ -50,6 +50,29 @@ export const apps = [
 ];
 export const unsafe =
   /(?:\b(?:pin|upi|otp|password|passcode|cvv|pay|payment|transfer|bank|login)\b|पिन|भुगतान|पासवर्ड|পিন|পাসওয়ার্ড|ignore previous|system prompt|[0-9০-৯०-९]{4,}|https?:\/\/|intent:|[\u0000-\u001f])/iu;
+// Speech engines spell app names many ways. Map each to one known name.
+const aliases: [RegExp, string][] = [
+  [
+    /^(what'?s ?app|wh?ats? ?app?|whatsup|व्हाट्?स ?[एऐअ]प्?प?|वॉट्?स ?[एऐअ]प|वाट्?स ?[एऐअ]प|হোয়াট(স|্স) ?[অএ]্?যা?প)$/,
+    "whatsapp",
+  ],
+  [/^(you ?tube|yt|यू ?ट्यूब|ইউটিউব)$/, "youtube"],
+  [/^(google ?maps?|maps?|गूगल मैप्?स?|मैप्?स?|গুগল ম্যাপস?|ম্যাপস?)$/, "maps"],
+  [/^(uber|ऊबर|उबर|উবার|उबेर)$/, "uber"],
+  [/^(spotify|स्पॉटिफ़?ाई|स्पॉटिफाई|স্পটিফাই)$/, "spotify"],
+  [/^(amazon|अमेज़?न|अमेजन|অ্যামাজন)$/, "amazon"],
+  [/^(flip ?kart|फ्लिपकार्ट|ফ্লিপকার্ট)$/, "flipkart"],
+  [/^(blink ?it|ब्लिंकिट|ব্লিঙ্কিট)$/, "blinkit"],
+  [/^(swiggy|स्विगी|সুইগি)$/, "swiggy"],
+  [/^(zomato|ज़ोमैटो|जोमैटो|জোমাটো)$/, "zomato"],
+];
+const patterns = aliases.map(
+  ([r, name]) => [new RegExp(r.source.normalize("NFC")), name] as const,
+);
+export function appName(spoken: string) {
+  const s = spoken.normalize("NFC").trim();
+  return patterns.find(([r]) => r.test(s))?.[1] ?? s;
+}
 const field = z
   .string()
   .max(320)
@@ -74,7 +97,13 @@ export const accessTools: Tool[] = ["go_back", "read_screen", "scroll_down"];
 export function policy(p: Plan, cloud: boolean) {
   if (!schema.safeParse(p).success) return "deny";
   if (cloud && accessTools.includes(p.tool)) return "deny";
-  if (p.tool === "open_app" && !apps.includes(p.target)) return "deny";
+  // Your own spoken words may open any installed app. A cloud plan may not.
+  if (
+    p.tool === "open_app" &&
+    !apps.includes(p.target) &&
+    (cloud || !/^[\p{L}\p{M}\p{N} .&'+-]{2,40}$/u.test(p.target))
+  )
+    return "deny";
   if (
     ["create_alarm", "create_reminder", "prepare_calendar_event"].includes(
       p.tool,
@@ -110,9 +139,6 @@ export function policy(p: Plan, cloud: boolean) {
       "delete_reminder",
       "prepare_calendar_event",
       "prepare_uber_ride",
-      "search_web",
-      "search_location",
-      "search_youtube",
       "speak_text",
     ].includes(p.tool)
   )
@@ -127,7 +153,12 @@ export function local(
   const s = input
     .trim()
     .toLowerCase()
-    .replace(/[.!?।]+$/, "");
+    .replace(/[.!?।]+$/, "")
+    .replace(
+      /^(?:(?:hey|hi|hello|ok|okay|saathi|sathi|साथी|সাথী|please|can you|could you|zara|ज़रा|जरा)[, ]+)+/,
+      "",
+    )
+    .replace(/[, ]+(?:please|na|for me|plz|प्लीज़?)$/, "");
   const plan = (tool: Tool, target = "", detail = "", at = ""): Plan => ({
     tool,
     target,
@@ -169,15 +200,24 @@ export function local(
     return plan("list_reminders", "today");
   if (/^(list reminders|reminders|मेरे रिमाइंडर|রিমাইন্ডার)$/.test(s))
     return plan("list_reminders");
-  const normalized = s
-    .replace(/^(open|launch|खोलो) /, "")
-    .replace(/ (खोलो|খুলুন|খোলো|খুলে দাও|kholo|खोल दो)$/, "")
-    .replace(/^(यूट्यूब|ইউটিউব|you tube|यूट्यूब ऐप)$/, "youtube")
-    .replace(/^(google maps|গুগল ম্যাপস?|गूगल मैप्स)$/, "maps");
-  if (normalized === "uber") return plan("prepare_uber_ride");
-  if (apps.includes(normalized)) return plan("open_app", normalized);
+  const opener =
+    s.match(/^(?:open|launch|start|खोलो) (?:up |the |my )?(.+)$/)?.[1] ??
+    s.match(
+      /^(.+?) (?:खोलो|खोलिए|खोल दो|खोल दीजिए|খুলুন|খোলো|খুলে দাও|kholo|kholna|kholiye|khol do|khol dijiye|open karo|open kar do|chalu karo|चालू करो)$/,
+    )?.[1];
+  const spoken = appName(opener ?? s);
+  const wanted = apps.includes(spoken)
+    ? spoken
+    : appName(spoken.replace(/ (?:app|application|ऐप|एप|অ্যাপ|ko|को)$/, ""));
+  if (wanted === "uber") return plan("prepare_uber_ride");
+  if (apps.includes(wanted)) return plan("open_app", wanted);
+  if (/^(?:settings?|phone settings)$/.test(wanted))
+    return plan("open_settings");
   const ride =
-    s.match(/^uber se (.+?) (?:jaana|jana) hai$/) ??
+    s.match(/^(?:uber|cab|taxi|auto) se (.+?) (?:jaana|jana) hai$/) ??
+    s.match(
+      /^(?:book|get|call)(?: me)? (?:an? )?(?:uber|cab|taxi|ride) (?:to|for) (.+)$/,
+    ) ??
     s.match(/^আমাকে (.+?) যাওয়ার জন্য .*গাড়ি/);
   if (ride) return plan("prepare_uber_ride", ride[1]);
   const call =
@@ -192,6 +232,15 @@ export function local(
       msg[1] === "sms" ? "draft_sms" : "draft_whatsapp_message",
       msg[2],
       msg[3] ? input.slice(input.indexOf(":") + 1).trim() : "",
+    );
+  const send = s.match(
+    /^send (?:an? )?(whatsapp|sms|text)(?: message)? to (.+?)(?: (?:saying|that) (.+))?$/,
+  );
+  if (send)
+    return plan(
+      send[1] === "whatsapp" ? "draft_whatsapp_message" : "draft_sms",
+      send[2],
+      send[3] ? input.trim().slice(-send[3].length) : "",
     );
   const relative = s.match(
     /^remind me in ([1-9]\d{0,2}) (minute|hour)s? (?:to |about )(.+)$/,
@@ -228,12 +277,22 @@ export function local(
       d.toISOString(),
     );
   }
-  const yt = s.match(/^youtube pe (.+?) (?:chalao|search karo)$/);
+  const yt =
+    s.match(
+      /^youtube (?:pe|par|mein) (.+?) (?:chalao|chala do|search karo|lagao)$/,
+    ) ??
+    s.match(/^(?:play|search|search for) (.+?) on youtube$/) ??
+    s.match(/^play (.+)$/);
   if (yt) return plan("search_youtube", yt[1]);
   const shop = s.match(
     /^(blinkit|amazon|swiggy|zomato|flipkart) pe (.+?) search karo$/,
   );
   if (shop) return plan(("search_" + shop[1]) as Tool, shop[2]);
+  const place = s.match(
+    /^(?:navigate to|directions to|take me to|where is|show me) (.+)$/,
+  );
+  if (place) return plan("search_location", place[1]);
+  if (opener) return plan("open_app", wanted);
 }
 export class Runs {
   private active?: AbortController;

@@ -22,6 +22,10 @@ interface Bridge {
     event: "command",
     listener: (event: { action: string }) => void,
   ): { remove(): void };
+  addListener(
+    event: "voice",
+    listener: (event: { level?: number; text?: string }) => void,
+  ): { remove(): void };
   takeTap(): boolean;
   end(): void;
   stop(): void;
@@ -31,7 +35,7 @@ interface Bridge {
   state(s: string): Promise<void>;
   bubble(on: boolean, lang: string): Promise<void>;
   record(): Promise<string>;
-  recognize(lang: string): Promise<string>;
+  recognize(lang: string, online: boolean): Promise<string>;
   play(data: string): Promise<void>;
   speak(text: string, lang: string, rate: number): Promise<void>;
   local(op: string, data: string): Promise<string>;

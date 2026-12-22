@@ -23,6 +23,41 @@ object Actions {
             "zomato" to "com.application.zomato",
         )
 
+    private fun key(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    // Exact name first, then the closest longer name. Never guess from a short fragment.
+    fun match(labels: List<String>, query: String): Int {
+        val q = key(query)
+        if (q.length < 2) return -1
+        val names = labels.map(::key)
+        val exact = names.indexOf(q)
+        if (exact >= 0 || q.length < 3) return exact
+        return names.indices
+            .filter { names[it].startsWith(q) }
+            .ifEmpty { names.indices.filter { q.length > 3 && names[it].contains(q) } }
+            .minByOrNull { names[it].length } ?: -1
+    }
+
+    private fun find(a: Activity, target: String): Intent? {
+        val pm = a.packageManager
+        val known = apps[target]
+        for (id in listOfNotNull(known, if (target == "whatsapp") BUSINESS else null))
+            pm.getLaunchIntentForPackage(id)?.let { return it }
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed =
+            pm.queryIntentActivities(launcher, 0).filter {
+                it.activityInfo.packageName != a.packageName
+            }
+        val found = installed.getOrNull(match(installed.map { it.loadLabel(pm).toString() }, target))
+        return found?.let {
+            launcher
+                .setClassName(it.activityInfo.packageName, it.activityInfo.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    private const val BUSINESS = "com.whatsapp.w4b"
+
     fun phone(s: String): String {
         val digits = s.replace(Regex("[ ()-]"), "")
         require(Regex("\\+?[0-9]{7,15}").matches(digits))
@@ -37,9 +72,7 @@ object Actions {
             }
         val intent =
             when (tool) {
-                "open_app" ->
-                    a.packageManager.getLaunchIntentForPackage(apps.getValue(target))
-                        ?: return "missing"
+                "open_app" -> find(a, target) ?: return "missing"
                 "open_settings" -> Intent(Settings.ACTION_SETTINGS)
                 "access" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 "permissions" ->
@@ -92,11 +125,19 @@ object Actions {
                 }
                 else -> return "unsupported"
             }
-        return try {
-            a.startActivity(intent)
-            "dispatched"
-        } catch (_: Exception) {
-            "missing"
-        }
+        fun send(i: Intent) =
+            try {
+                a.startActivity(i)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        if (send(intent)) return "dispatched"
+        // The preferred app is absent. Use WhatsApp Business, or whatever handles the link.
+        if (tool == "draft_whatsapp_message" && send(intent.setPackage(BUSINESS)))
+            return "dispatched"
+        if (intent.action == Intent.ACTION_VIEW && send(intent.setPackage(null)))
+            return "dispatched"
+        return "missing"
     }
 }

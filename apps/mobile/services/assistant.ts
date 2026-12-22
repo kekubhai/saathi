@@ -1,5 +1,6 @@
 import { PermissionsAndroid, Platform } from "react-native";
 import { create } from "zustand";
+import { quiet } from "./voice";
 import { z } from "zod";
 import { toByteArray } from "base64-js";
 import {
@@ -8,6 +9,7 @@ import {
   useMemory,
   db,
   canUseCloud,
+  pref,
   type Contact,
   type Place,
 } from "./native";
@@ -47,6 +49,10 @@ type State = {
   turns: Turn[];
   pending?: Pending;
   notice?: string;
+  /** This phone has no offline speech. Ask before using its speech service. */
+  offer?: boolean;
+  /** Another app was opened, so start fresh when the user comes back. */
+  launched?: boolean;
 };
 export const useAssistant = create<State>(() => ({ phase: "Idle", turns: [] }));
 const set = useAssistant.setState;
@@ -77,8 +83,11 @@ function turn(role: string, text: string, privateData = false) {
 export function stop(clear = false) {
   runs.cancel();
   native.stop();
+  quiet();
   phase("Idle");
   set({
+    offer: undefined,
+    launched: undefined,
     pending: undefined,
     spokenLanguage: undefined,
     ...(clear ? { turns: [], notice: undefined } : {}),
@@ -158,6 +167,10 @@ export async function notifyPermission() {
     )) === "granted"
   );
 }
+export async function allowOnline() {
+  await pref("online", "on");
+  await mic();
+}
 export async function mic() {
   if (useAssistant.getState().phase === "Listening") {
     native.end();
@@ -181,10 +194,13 @@ export async function mic() {
       return;
     }
     check(s);
+    quiet();
+    set({ offer: undefined, notice: undefined });
     phase("Listening");
     if (!cloudEnabled()) {
-      const text = await native.recognize(lang());
+      const text = await native.recognize(lang(), prefs().online === "on");
       check(s);
+      quiet(text);
       await submit(text);
       return;
     }
@@ -213,25 +229,61 @@ export async function mic() {
       undefined,
       result.mock ? undefined : languages.find((v) => v === result.language),
     );
-  } catch {
-    if (!s.aborted)
-      reply(
-        s,
-        useAssistant.getState().phase === "Listening"
-          ? cloudEnabled()
-            ? "No clear speech. Tap to retry or type."
-            : "No offline speech result. Check your Android language pack, use the keyboard microphone or tap a shortcut."
-          : offline(),
-        undefined,
-        true,
-        true,
-      );
+  } catch (e) {
+    if (s.aborted) return;
+    const listening = useAssistant.getState().phase === "Listening";
+    const code = (e as { code?: string } | null)?.code;
+    quiet();
+    if (listening && code === "STOPPED") {
+      stop();
+      return;
+    }
+    if (listening && !cloudEnabled()) {
+      const offer = code === "OFFLINE" && prefs().online !== "on";
+      reply(s, trouble(code), undefined, true, true);
+      set({ offer });
+      return;
+    }
+    reply(
+      s,
+      listening ? "No clear speech. Tap to retry or type." : offline(),
+      undefined,
+      true,
+      true,
+    );
   }
 }
+function trouble(code?: string) {
+  if (code === "OFFLINE")
+    return words(
+      "This phone has no offline speech for this language yet.",
+      "इस फ़ोन में ऑफ़लाइन आवाज़ की सुविधा नहीं है।",
+      "এই ফোনে অফলাইন ভয়েস নেই।",
+    );
+  if (code === "NETWORK")
+    return words(
+      "Voice needs internet right now. Check your connection.",
+      "आवाज़ के लिए इंटरनेट चाहिए। कनेक्शन जाँचें।",
+      "ভয়েসের জন্য ইন্টারনেট দরকার। সংযোগ দেখুন।",
+    );
+  if (code === "SERVICE")
+    return words(
+      "Speech service is off on this phone. Update or enable the Google app, then try again.",
+      "फ़ोन की आवाज़ सेवा बंद है। गूगल ऐप चालू करके फिर कोशिश करें।",
+      "ফোনের ভয়েস সেবা বন্ধ। গুগল অ্যাপ চালু করে আবার চেষ্টা করুন।",
+    );
+  return words(
+    "I didn’t catch that. Tap the mic and try again.",
+    "सुनाई नहीं दिया। माइक दबाकर फिर बोलिए।",
+    "শুনতে পাইনি। মাইক চেপে আবার বলুন।",
+  );
+}
+const title = (app: string) =>
+  ({ whatsapp: "WhatsApp", youtube: "YouTube", maps: "Google Maps" })[app] ??
+  app.charAt(0).toUpperCase() + app.slice(1);
 function summary({ p, contact, place }: Pending) {
-  const title = p.tool.replaceAll("_", " ");
   return [
-    title,
+    p.tool.replaceAll("_", " "),
     p.target,
     contact?.name,
     contact?.value,
@@ -271,7 +323,10 @@ export async function submit(
       stop();
       return;
     }
-    const yes = /^(yes|haan|हाँ|हां|হ্যাঁ|confirm)[.!।]?$/i.test(text);
+    const yes =
+      /^(yes|yeah|yep|ok|okay|sure|haan|ha|ji|haan ji|theek hai|confirm|हाँ|हां|जी|हाँ जी|हां जी|ठीक है|হ্যাঁ|হ্যা|ঠিক আছে)( please)?[.!।]?$/i.test(
+        text,
+      );
     if (!selected && !picked)
       turn(
         "you",
@@ -304,7 +359,11 @@ export async function submit(
     } else {
       if (!cloudEnabled()) {
         say(
-          "Try “Open YouTube”, “Open settings” or “Remind me in 5 minutes to drink water”.",
+          words(
+            "I can’t do that yet. Try “Open WhatsApp” or “Play old Hindi songs”.",
+            "यह मैं अभी नहीं कर सकता। कहें “व्हाट्सएप खोलो”।",
+            "এটা এখনও পারি না। বলুন “ইউটিউব খোলো”।",
+          ),
         );
         return;
       }
@@ -528,9 +587,19 @@ export async function submit(
     );
     check(s);
     if (status !== "dispatched") {
-      say("No compatible app found. Check installation or open it manually.");
+      const wanted = p.tool === "open_app" || guide ? title(target) : "";
+      say(
+        wanted
+          ? words(
+              "I couldn’t find " + wanted + " on this phone.",
+              wanted + " इस फ़ोन में नहीं मिला।",
+              wanted + " এই ফোনে পাইনি।",
+            )
+          : "No compatible app found for that.",
+      );
       return;
     }
+    set({ launched: true });
     if (guide && p.target) {
       say("App requested. Search for " + p.target + " there.");
       return;
@@ -547,7 +616,7 @@ export async function submit(
               search_location: "maps",
             } as Record<string, string>
           )[p.tool];
-    if (app && native.connected() && native.visible) {
+    if (app && apps.includes(app) && native.connected()) {
       await new Promise((r) => setTimeout(r, 650));
       check(s);
       const visible = await native.visible(app);
@@ -566,11 +635,17 @@ export async function submit(
       }
     }
     say(
-      words(
-        "Request sent to Android. Please check the app.",
-        "अनुरोध भेजा गया। ऐप में जाँच करें।",
-        "অনুরোধ পাঠানো হয়েছে। অ্যাপে দেখে নিন।",
-      ),
+      app
+        ? words(
+            "Opening " + title(app) + ".",
+            title(app) + " खोल रहा हूँ।",
+            title(app) + " খুলছি।",
+          )
+        : words(
+            "Opened. Please check the details there.",
+            "खोल दिया है। वहाँ जानकारी जाँच लें।",
+            "খুলেছি। সেখানে তথ্য দেখে নিন।",
+          ),
       undefined,
       false,
     );
