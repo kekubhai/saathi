@@ -19,7 +19,7 @@ class SaathiModule : Module() {
         get() = requireNotNull(appContext.currentActivity)
 
     private val speech by lazy { Speech(context) }
-    private val offline by lazy { OfflineVoice() }
+    private val offline by lazy { Listener { sendEvent("voice", it) } }
     private val recorder = Executors.newSingleThreadExecutor()
     private var picker: Promise? = null
     private val prefs
@@ -27,7 +27,7 @@ class SaathiModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("Saathi")
-        Events("command")
+        Events("command", "voice")
         OnCreate { AssistService.event = { sendEvent("command", mapOf("action" to it)) } }
         OnActivityEntersBackground {
             speech.cancelRecording()
@@ -53,9 +53,9 @@ class SaathiModule : Module() {
             offline.cancel()
             AssistService.current?.onInterrupt()
         }
-        AsyncFunction("recognize") { lang: String, promise: Promise ->
+        AsyncFunction("recognize") { lang: String, online: Boolean, promise: Promise ->
                 check(activity.hasWindowFocus())
-                offline.start(context, lang, promise)
+                offline.start(context, lang, online, promise)
             }
             .runOnQueue(Queues.MAIN)
         Function("connected") { AssistService.current != null }

@@ -45,6 +45,47 @@ test.each([
   expect(launch).toHaveBeenCalledWith("open_app", app, "", 0);
   expect(api).not.toHaveBeenCalled();
 });
+test.each([
+  "Open WhatsApp",
+  "open the whatsapp app",
+  "Hey Saathi, please open Whats App",
+  "whatsapp kholo",
+  "WhatsApp ko khol do",
+  "व्हाट्सएप खोलो",
+  "व्हाट्सऐप खोलो",
+  "হোয়াটসঅ্যাপ খোলো",
+])("understands %s", (text) => {
+  expect(local(text, "en-IN")).toMatchObject({
+    tool: "open_app",
+    target: "whatsapp",
+  });
+});
+test("any installed app opens from speech, never from a cloud plan", () => {
+  const p = local("open instagram", "en-IN")!;
+  expect(p).toMatchObject({ tool: "open_app", target: "instagram" });
+  expect(policy(p, false)).toBe("allow");
+  expect(policy(p, true)).toBe("deny");
+  expect(policy({ ...p, target: "com/evil;x" }, false)).toBe("deny");
+});
+test("everyday phrasing", () => {
+  const plan = (s: string) => local(s, "en-IN");
+  expect(plan("play Kishore Kumar songs on YouTube")).toMatchObject({
+    tool: "search_youtube",
+    target: "kishore kumar songs",
+  });
+  expect(plan("book a cab to Howrah Station")).toMatchObject({
+    tool: "prepare_uber_ride",
+    target: "howrah station",
+  });
+  expect(
+    plan("Send a WhatsApp message to Mummy saying Reached Home"),
+  ).toMatchObject({
+    tool: "draft_whatsapp_message",
+    target: "mummy",
+    detail: "Reached Home",
+  });
+  expect(plan("how are you")).toBeUndefined();
+});
 test("contact alias requires consent, dispatch once", async () => {
   await submit("Mummy ko call lagao");
   expect(launch).not.toHaveBeenCalled();
@@ -58,7 +99,7 @@ test("reports foreground only after Android verifies the app", async () => {
   await submit("Open YouTube");
   expect(last()).toMatch(/app is open/);
   await submit("Open YouTube");
-  expect(last()).toMatch(/Request sent/);
+  expect(last()).toMatch(/Opening YouTube/);
 });
 test("12-hour conversion and case-preserving drafts", () => {
   const now = new Date(2026, 3, 1, 15);
@@ -126,7 +167,7 @@ test("offline recovery and unavailable app", async () => {
   expect(last()).toMatch(/connection/);
   launch.mockResolvedValue("missing");
   await submit("Open YouTube");
-  expect(last()).toMatch(/compatible/);
+  expect(last()).toMatch(/couldn’t find YouTube/);
 });
 test("cancellation during geocoding", async () => {
   let finish!: (v: { address: string; coords: string }[]) => void;

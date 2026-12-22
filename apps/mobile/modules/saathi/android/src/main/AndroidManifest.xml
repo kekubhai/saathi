@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
-<intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+<intent><action android:name="android.speech.RecognitionService"/></intent>
+<intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+<package android:name="com.whatsapp.w4b"/></queries>
 <application>
 <service android:name="dev.saathi.core.AssistService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
 <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

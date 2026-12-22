@@ -23,10 +23,17 @@ import {
   Label,
   styles as st,
   Theme,
-  Wave,
   day,
   night,
 } from "../components/Controls";
+import {
+  Stage,
+  Mascot,
+  Display,
+  type Chip,
+  type Mood,
+} from "../components/Stage";
+import { useVoice } from "../services/voice";
 import {
   canUseCloud,
   config,
@@ -37,6 +44,7 @@ import {
 } from "../services/native";
 import {
   preferredLanguage,
+  allowOnline,
   mic,
   notifyPermission,
   playback,
@@ -66,9 +74,11 @@ function ask(title: string, body: string, fn: () => Promise<unknown>) {
 }
 export default function Home() {
   const { prefs: p, contacts, places, history, reminders } = useMemory();
-  const { phase, pending, turns, notice } = useAssistant();
+  const { phase, pending, turns, notice, offer } = useAssistant();
+  const heard = useVoice((s) => s.heard);
   const [page, go] = useState<Page>("Home");
   const [ready, loaded] = useState(false);
+  const [panel, show] = useState<"type" | "actions" | "language" | null>(null);
   const [input, write] = useState("");
   const [alias, setAlias] = useState("");
   const [address, setAddress] = useState("");
@@ -96,6 +106,7 @@ export default function Home() {
     attempt(() => pref(key, value));
   }
   function navigate(to: Page) {
+    show(null);
     go(to);
     setAlias("");
     setAddress("");
@@ -116,8 +127,15 @@ export default function Home() {
     }
     refresh();
     const a = AppState.addEventListener("change", (s) => {
-      if (s === "active") refresh();
+      if (s !== "active") return;
+      if (useAssistant.getState().launched) stop(true);
+      refresh();
     });
+    const v = native.addListener("voice", (e) =>
+      useVoice.setState(
+        e.text === undefined ? { level: e.level ?? 0 } : { heard: e.text },
+      ),
+    );
     const b = native.addListener("command", (e) => {
       if (e.action === "stop") stop();
       else if (AppState.currentState === "active") refresh();
@@ -125,17 +143,21 @@ export default function Home() {
     return () => {
       a.remove();
       b.remove();
+      v.remove();
     };
   }, []);
   useEffect(() => {
     const b = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (page === "Home") return false;
+      const busy = useAssistant.getState().phase !== "Idle";
+      if (page === "Home" && !busy) return false;
+      if (page === "Home") stop(true);
       navigate("Home");
       return true;
     });
     return () => b.remove();
   }, [page]);
   function send() {
+    show(null);
     write("");
     void submit(input);
   }
@@ -210,8 +232,8 @@ export default function Home() {
       ) : (
         <Label muted>
           This build works on your phone without a server. Tap a shortcut or
-          type a command. Voice input needs Android 12 or later and an offline
-          language pack.
+          type a command. Voice stays on the phone when offline speech is
+          installed. Otherwise I ask before using the phone’s speech service.
         </Label>
       )}
       {cloud && (
@@ -223,20 +245,8 @@ export default function Home() {
               : "Checking API · Voice may be unavailable"}
         </Label>
       )}
+      {!cloud && toggle("Use phone speech service", "online")}
       {toggle("Reduce animation", "reduce")}
-      {welcome && (
-        <>
-          <Label muted>
-            A family member can help choose these settings. You can change them
-            anytime.
-          </Label>
-          <Button
-            label="Start · शुरू करें · শুরু করুন"
-            primary
-            press={() => save("setup", "yes")}
-          />
-        </>
-      )}
     </>
   );
   function reminder(r: (typeof reminders)[number]) {
@@ -271,97 +281,165 @@ export default function Home() {
       </View>
     );
   }
-  const listening = phase === "Listening";
+  const mood: Mood =
+    phase === "Listening"
+      ? "listening"
+      : ["Thinking", "Performing", "Transcribing"].includes(phase)
+        ? "thinking"
+        : phase === "Error"
+          ? "error"
+          : phase === "Idle"
+            ? "idle"
+            : "done";
+  const idle = mood === "idle";
+  const active = mood === "listening" || mood === "thinking";
   const upcoming = reminders.filter((r) => r.status === "scheduled");
-  const talk = words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন");
+  const languageButtons = choose(
+    "language",
+    { "en-IN": "English", "hi-IN": "हिन्दी", "bn-IN": "বাংলা" },
+    "en-IN",
+  );
+  const language = { "en-IN": "English", "hi-IN": "हिन्दी", "bn-IN": "বাংলা" }[
+    preferredLanguage()
+  ];
+  const said = turns.findLast((t) => t.role === "you")?.text;
+  const answer = turns.findLast((t) => t.role !== "you")?.text;
+  const listenText = words(
+    "I’m listening…",
+    "बोलिए, मैं सुन रहा हूँ…",
+    "বলুন, শুনছি…",
+  );
+  const typeKey = {
+    icon: "keypad-outline",
+    label: words("Type", "लिखें", "লিখুন"),
+    press: () => show(panel === "type" ? null : "type"),
+  } as const;
   const home = (
-    <>
-      <Label size={32} bold>
-        {words("Hello", "नमस्ते", "নমস্কার")}
-        {p.name ? ", " + p.name : ""}
-      </Label>
-      <Label muted size={20}>
-        {words(
-          "How can I help today?",
-          "आज मैं क्या मदद करूँ?",
-          "আজ কী সাহায্য করতে পারি?",
-        )}
-      </Label>
-      <View style={{ alignItems: "center", gap: 5, paddingVertical: 8 }}>
-        <View
-          style={{ padding: 14, backgroundColor: c.mint, borderRadius: 110 }}
-        >
-          <Pressable
-            accessibilityLabel={listening ? "Finish speaking" : talk}
-            accessibilityRole="button"
-            onPress={() => void mic()}
-            style={({ pressed }) => ({
-              width: 138,
-              height: 138,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: listening ? "#AD5011" : "#176B52",
-              borderRadius: 70,
-              opacity: pressed ? 0.8 : 1,
-            })}
-          >
-            <Ionicons
-              name={listening ? "square" : "mic"}
-              size={64}
-              color="white"
-            />
-          </Pressable>
-        </View>
-        <Wave active={listening && p.reduce !== "on"} />
-        <Text
-          accessibilityLiveRegion="polite"
-          style={{ fontSize: 21, fontWeight: "600", color: c.green }}
-        >
-          {listening
-            ? "Listening · Tap to finish"
-            : ["Thinking", "Transcribing", "Performing", "Confirm"].includes(
-                  phase,
+    <Stage
+      mood={mood}
+      reduce={p.reduce === "on"}
+      status={
+        idle
+          ? words("Hello", "नमस्ते", "নমস্কার") + (p.name ? ", " + p.name : "")
+          : mood === "listening"
+            ? heard
+              ? words("Listening", "सुन रहा हूँ", "শুনছি")
+              : words(
+                  "Say “Open WhatsApp”",
+                  "कहें “व्हाट्सएप खोलो”",
+                  "বলুন “ইউটিউব খোলো”",
                 )
-              ? phase
-              : talk}
-        </Text>
+            : mood === "thinking"
+              ? words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
+              : ""
+      }
+      title={
+        idle
+          ? words("What can I do for you?", "आज क्या करना है?", "আজ কী করতে হবে?")
+          : mood === "listening"
+            ? heard || listenText
+            : mood === "thinking"
+              ? heard || said || "…"
+              : (answer ?? "")
+      }
+      said={mood === "done" || mood === "error" ? said : undefined}
+      chips={
+        idle && !panel
+          ? [
+              ["logo-whatsapp", "WhatsApp", "Open WhatsApp"],
+              ["logo-youtube", "YouTube", "Open YouTube"],
+              ["map-outline", words("Maps", "मैप", "ম্যাপ"), "Open Maps"],
+              ["car-outline", words("Ride", "गाड़ी", "গাড়ি"), "Uber kholo"],
+              [
+                "settings-outline",
+                words("Settings", "सेटिंग्स", "সেটিংস"),
+                "Open settings",
+              ],
+            ].map(([icon, label, command]) => ({
+              icon: icon as Chip["icon"],
+              label: label!,
+              press: () => void submit(command!),
+            }))
+          : undefined
+      }
+      micLabel={
+        mood === "listening"
+          ? words(
+              "Listening. Tap to finish",
+              "सुन रहा हूँ। रोकने के लिए दबाएँ",
+              "শুনছি। শেষ করতে চাপুন",
+            )
+          : mood === "thinking"
+            ? words("Stop", "रोकें", "থামুন")
+            : words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন")
+      }
+      mic={() => {
+        show(null);
+        if (mood === "thinking") stop();
+        else void mic();
+      }}
+      left={
+        idle
+          ? typeKey
+          : {
+              icon: "close",
+              label: words("Close", "बंद करें", "বন্ধ"),
+              press: () => {
+                show(null);
+                stop(true);
+              },
+            }
+      }
+      right={
+        idle
+          ? {
+              icon: "grid-outline",
+              label: words("More", "और", "আরও"),
+              press: () => show(panel === "actions" ? null : "actions"),
+            }
+          : active || !answer
+            ? typeKey
+            : {
+                icon: "volume-high-outline",
+                label: words("Listen again", "फिर सुनें", "আবার শুনুন"),
+                press: () => attempt(() => playback(answer)),
+              }
+      }
+    >
+      {notice && <Label muted>{notice}</Label>}
+      {cloud && server.data?.mock && (
         <Label muted size={15}>
-          {!cloud
-            ? "On device · Offline voice on supported phones"
-            : server.data?.mock
-              ? "MOCK · Fixed voice example: Open YouTube"
-              : server.data
-                ? "Cloud voice enabled"
-                : "API status unknown"}
+          MOCK · Fixed voice example: Open YouTube
         </Label>
-      </View>
-      {notice && <Label bold>{notice}</Label>}
-      {turns.length > 0 && (
+      )}
+      {mood === "error" && offer && (
         <View style={[st.sheet, { backgroundColor: c.paper }]}>
-          {turns.slice(-2).map((t, i) => (
-            <View key={i} style={st.stack}>
-              <Label muted size={15}>
-                {t.role === "you" ? "You" : name}
-              </Label>
-              <Label size={20}>{t.text}</Label>
-              {t.role !== "you" && (
-                <Button
-                  label="Listen again"
-                  press={() => attempt(() => playback(t.text))}
-                />
-              )}
-            </View>
-          ))}
+          <Label>
+            {words(
+              "I can use your phone’s own speech service instead. It may send your voice to its provider, such as Google. Don’t say passwords or codes.",
+              "मैं फ़ोन की आवाज़ सेवा इस्तेमाल कर सकता हूँ। आपकी आवाज़ गूगल जैसी कंपनी को जा सकती है। पासवर्ड या कोड न बोलें।",
+              "আমি ফোনের ভয়েস সেবা ব্যবহার করতে পারি। আপনার কথা গুগলের মতো সংস্থায় যেতে পারে। পাসওয়ার্ড বা কোড বলবেন না।",
+            )}
+          </Label>
+          <Button
+            primary
+            label={words("Turn on voice", "आवाज़ चालू करें", "ভয়েস চালু করুন")}
+            press={() => attempt(allowOnline)}
+          />
         </View>
       )}
-      {pending?.step === "confirm" && (
+      {pending?.step === "confirm" && mood === "done" && (
         <View style={st.row}>
           <Button
             primary
             label={words("Confirm", "हाँ", "হ্যাঁ")}
             press={() => void submit("yes")}
           />
-          <Button danger label="Cancel" press={() => stop()} />
+          <Button
+            danger
+            label={words("Cancel", "नहीं", "না")}
+            press={() => stop(true)}
+          />
         </View>
       )}
       {pending?.step === "choice" &&
@@ -374,7 +452,8 @@ export default function Home() {
         ))}
       {pending?.step === "contact" && (
         <Button
-          label="Choose phone number"
+          primary
+          label={words("Choose phone number", "नंबर चुनें", "নম্বর বাছুন")}
           press={() =>
             attempt(async () => {
               const person = await native.pick();
@@ -384,48 +463,38 @@ export default function Home() {
           }
         />
       )}
-      <Field
-        value={input}
-        placeholder={words("Type a command", "यहाँ लिखें", "এখানে লিখুন")}
-        onChangeText={write}
-        maxLength={320}
-        onSubmitEditing={send}
-        returnKeyType="send"
-      />
-      {input.trim() !== "" && <Button label="Continue" primary press={send} />}
-      <Label bold>{words("Tap or say", "दबाएँ या बोलें", "চাপুন বা বলুন")}</Label>
-      <View style={st.row}>
-        {[
-          "Open settings",
-          "Open YouTube",
-          "Open Maps",
-          "Open WhatsApp",
-          "Uber kholo",
-          "Reminders",
-          "Remind me in 5 minutes to drink water",
-        ].map((x) => (
-          <Button label={x} key={x} press={() => void submit(x)} />
-        ))}
-      </View>
-      {upcoming.length > 0 && <Label bold>Coming up</Label>}
-      {upcoming.slice(0, 2).map(reminder)}
-      <Label bold>Manage</Label>
-      <View style={st.row}>
-        {sections.map((s) => (
-          <Button key={s} label={s} press={() => navigate(s)} />
-        ))}
-      </View>
-      {turns.length > 2 && (
+      {panel === "language" && languageButtons}
+      {panel === "type" && (
         <>
-          <Label bold>Earlier in this conversation</Label>
-          {turns.slice(0, -2).map((t, i) => (
-            <Label key={i}>
-              {t.role} · {t.text}
-            </Label>
-          ))}
+          <Field
+            autoFocus
+            value={input}
+            placeholder={words("Type a command", "यहाँ लिखें", "এখানে লিখুন")}
+            onChangeText={write}
+            maxLength={320}
+            onSubmitEditing={send}
+            returnKeyType="send"
+          />
+          {!!input.trim() && (
+            <Button
+              label={words("Continue", "आगे बढ़ें", "এগিয়ে যান")}
+              primary
+              press={send}
+            />
+          )}
         </>
       )}
-    </>
+      {panel === "actions" && (
+        <>
+          <View style={[st.row, { justifyContent: "center" }]}>
+            {sections.map((s) => (
+              <Button key={s} label={s} press={() => navigate(s)} />
+            ))}
+          </View>
+          {upcoming.slice(0, 2).map(reminder)}
+        </>
+      )}
+    </Stage>
   );
   const family = page === "Family";
   const id = alias.toLowerCase().trim();
@@ -664,76 +733,120 @@ export default function Home() {
                 {name}
               </Label>
             </Pressable>
-            {!welcome && (
-              <View style={st.row}>
-                <Button label="Stop" danger press={() => stop()} />
-                <Pressable
-                  accessibilityLabel="Settings"
-                  accessibilityRole="button"
-                  onPress={() => navigate("Settings")}
-                  style={{ padding: 12 }}
+            {!welcome && page === "Home" && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Choose language"
+                onPress={() => show(panel === "language" ? null : "language")}
+                style={{
+                  minHeight: 48,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 14,
+                }}
+              >
+                <Text
+                  style={{ fontSize: 17, color: c.green, fontWeight: "600" }}
                 >
-                  <Ionicons name="settings-outline" size={26} color={c.green} />
-                </Pressable>
-              </View>
+                  {language}
+                </Text>
+                <Ionicons name="chevron-down" size={16} color={c.green} />
+              </Pressable>
             )}
           </View>
-          <ScrollView
-            key={page + welcome}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ padding: 22, paddingBottom: 62 }}
-          >
-            <Animated.View
-              entering={
-                p.reduce === "on" ? undefined : FadeInDown.duration(360)
-              }
-              style={st.stack}
+          {ready && !welcome && page === "Home" ? (
+            home
+          ) : (
+            <ScrollView
+              key={page + welcome}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{
+                paddingHorizontal: 22,
+                paddingVertical: 16,
+                flexGrow: 1,
+              }}
             >
-              {!ready ? (
-                <Button
-                  label="Load local data"
-                  press={() =>
-                    attempt(async () => {
-                      await db();
-                      loaded(true);
-                    })
-                  }
-                />
-              ) : welcome ? (
-                <>
-                  <Label size={35} bold>
-                    Welcome · नमस्ते
-                  </Label>
-                  <Label size={22}>আপনাকে স্বাগত</Label>
-                  {setup}
-                </>
-              ) : (
-                <>
-                  {page !== "Home" && (
-                    <Label size={32} bold>
-                      {page}
-                    </Label>
-                  )}
-                  {page === "Home" ? (
-                    home
-                  ) : page === "Settings" ? (
-                    settings
-                  ) : page === "Reminders" ? (
-                    <>
+              <Animated.View
+                entering={
+                  p.reduce === "on" ? undefined : FadeInDown.duration(360)
+                }
+                style={st.stack}
+              >
+                {!ready ? (
+                  <Button
+                    label="Load local data"
+                    press={() =>
+                      attempt(async () => {
+                        await db();
+                        loaded(true);
+                      })
+                    }
+                  />
+                ) : welcome ? (
+                  <>
+                    <View
+                      style={{ alignItems: "center", gap: 12, paddingTop: 12 }}
+                    >
+                      <Display size={38} center>
+                        {words("Hello, I’m ", "नमस्ते, मैं हूँ ", "নমস্কার, আমি ") +
+                          name}
+                      </Display>
                       <Label muted>
-                        Say or type “Kal subah 8 baje dawa ka reminder laga do”.
-                        Use “daily 8 am medicine reminder” for daily alerts.
-                        Delivery is approximate.
+                        {words(
+                          "Tell me what you need. I’ll do it.",
+                          "बस बोलिए, काम मैं कर दूँगा।",
+                          "শুধু বলুন, কাজ আমি করব।",
+                        )}
                       </Label>
-                      {reminders.map(reminder)}
-                    </>
-                  ) : (
-                    memory
-                  )}
-                </>
-              )}
-            </Animated.View>
-          </ScrollView>
+                      <Mascot size={230} reduce={p.reduce === "on"} />
+                      {languageButtons}
+                      <Button
+                        label={words(
+                          "Tap to speak",
+                          "बोलने के लिए दबाएँ",
+                          "বলতে চাপুন",
+                        )}
+                        primary
+                        press={() =>
+                          attempt(async () => {
+                            await pref("setup", "yes");
+                            await mic();
+                          })
+                        }
+                      />
+                      <Button
+                        label={words("Look around first", "पहले देखें", "আগে দেখি")}
+                        press={() => save("setup", "yes")}
+                      />
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    {page !== "Home" && (
+                      <Label size={32} bold>
+                        {page}
+                      </Label>
+                    )}
+                    {page === "Settings" ? (
+                      settings
+                    ) : page === "Reminders" ? (
+                      <>
+                        <Label muted>
+                          Say or type “Kal subah 8 baje dawa ka reminder laga
+                          do”. Use “daily 8 am medicine reminder” for daily
+                          alerts. Delivery is approximate.
+                        </Label>
+                        {reminders.map(reminder)}
+                      </>
+                    ) : (
+                      memory
+                    )}
+                  </>
+                )}
+              </Animated.View>
+            </ScrollView>
+          )}
         </KeyboardAvoidingView>
       </SafeAreaView>
     </Theme.Provider>

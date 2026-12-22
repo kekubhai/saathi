@@ -59,3 +59,24 @@ npm.cmd start -- --localhost
 ```
 
 For emulator networking and hosted database configuration see [setup](docs/setup.md). For verification boundaries see [testing](docs/testing.md).
+
+## Voice-first revision · 20 December
+Home and Home.web use the shared VoiceOrb, generated assets/orb.png and animated Controls. Type and Actions are optional. First launch can start a voice turn directly. Android offers a user-confirmed system speech fallback after local errors. Browser speech is a preview only.
+
+All 19 Jest tests and TypeScript passed. The standalone onboarding test uses a mocked recognizer. The Expo web export rendered in jsdom and a simulated voice result produced the YouTube proposal. No microphone, physical Android or emulator tests were run. The standalone ARMv7 and ARM64 build passed, signature matched the previous build and the Wi-Fi download matched the file. No cloud credentials were configured.
+
+From the root in PowerShell, run the following for a local test build using the existing prebuild. Use the setup guide for a fresh checkout.
+~~~powershell
+. .\android-env.ps1
+$env:NODE_ENV="production"
+$env:EXPO_NO_DOTENV="1"
+Set-Location apps/mobile/android
+.\gradlew.bat :app:assembleRelease "-PreactNativeArchitectures=arm64-v8a,armeabi-v7a" --max-workers=3
+~~~
+For local web development run npx.cmd expo start --web --localhost from apps/mobile. Use a browser with speech recognition and grant microphone access after tapping.
+
+
+## Live voice revision · 22 December
+Opening apps: Expo Go now opens WhatsApp and nine other known apps (it only knew YouTube and Maps). The Android build opens any installed app by name. The parser accepts natural phrasing and common Hindi and Bengali spellings. Voice: Listener.kt replaces OfflineVoice.kt and streams loudness and partial words. UI: Stage.tsx replaces VoiceOrb.
+
+All 32 Jest tests and TypeScript passed. Browser screenshots in light and dark used a scripted recognizer and a generated tone. No phone, emulator or real microphone test was run.
