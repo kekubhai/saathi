@@ -33,6 +33,7 @@ import {
   type Chip,
   type Mood,
 } from "../components/Stage";
+import { VoiceNotch } from "../components/VoiceNotch";
 import { useVoice } from "../services/voice";
 import {
   canUseCloud,
@@ -56,6 +57,12 @@ import {
 import { unsafe } from "../services/policy";
 
 const name = Constants.expoConfig?.name ?? "Saathi";
+const headerButton = {
+  width: 48,
+  height: 48,
+  justifyContent: "center",
+  alignItems: "center",
+} as const;
 const sections = ["Family", "Reminders", "Memory", "Settings"] as const;
 type Page = "Home" | (typeof sections)[number];
 function attempt(fn: () => Promise<unknown>) {
@@ -74,11 +81,14 @@ function ask(title: string, body: string, fn: () => Promise<unknown>) {
 }
 export default function Home() {
   const { prefs: p, contacts, places, history, reminders } = useMemory();
-  const { phase, pending, turns, notice, offer } = useAssistant();
+  const { phase, pending, turns, notice, offer, speaking, partial } =
+    useAssistant();
   const heard = useVoice((s) => s.heard);
   const [page, go] = useState<Page>("Home");
   const [ready, loaded] = useState(false);
   const [panel, show] = useState<"type" | "actions" | "language" | null>(null);
+  const conversation = React.useRef<ScrollView>(null);
+  const [expanded, expand] = useState(false);
   const [input, write] = useState("");
   const [alias, setAlias] = useState("");
   const [address, setAddress] = useState("");
@@ -102,12 +112,22 @@ export default function Home() {
   });
   const welcome = !p.setup;
   function save(key: string, value: string) {
-    if (key === "language" || key === "cloud") stop();
+    if (key === "language" || key === "cloud" || key === "online") stop(true);
+    if (connected && bubble && (key === "language" || key === "reduce")) {
+      attempt(() =>
+        native.bubble(
+          true,
+          key === "language" ? value : preferredLanguage(),
+          (key === "reduce" ? value : p.reduce) === "on",
+        ),
+      );
+    }
     attempt(() => pref(key, value));
   }
   function navigate(to: Page) {
     show(null);
     go(to);
+    expand(false);
     setAlias("");
     setAddress("");
     setToken("");
@@ -119,9 +139,14 @@ export default function Home() {
       attempt(async () => {
         await db();
         loaded(true);
-        if (native.takeTap() && useMemory.getState().prefs.setup) {
-          go("Home");
-          if (AppState.currentState === "active") void mic();
+        if (
+          AppState.currentState === "active" &&
+          useMemory.getState().prefs.setup &&
+          native.takeTap()
+        ) {
+          navigate("Home");
+          expand(true);
+          void mic();
         }
       });
     }
@@ -131,6 +156,7 @@ export default function Home() {
       if (useAssistant.getState().launched) stop(true);
       refresh();
     });
+    const focus = AppState.addEventListener("focus", refresh);
     const v = native.addListener("voice", (e) =>
       useVoice.setState(
         e.text === undefined ? { level: e.level ?? 0 } : { heard: e.text },
@@ -142,6 +168,7 @@ export default function Home() {
     });
     return () => {
       a.remove();
+      focus.remove();
       b.remove();
       v.remove();
     };
@@ -149,13 +176,17 @@ export default function Home() {
   useEffect(() => {
     const b = BackHandler.addEventListener("hardwareBackPress", () => {
       const busy = useAssistant.getState().phase !== "Idle";
+      if (expanded) {
+        expand(false);
+        return true;
+      }
       if (page === "Home" && !busy) return false;
       if (page === "Home") stop(true);
       navigate("Home");
       return true;
     });
     return () => b.remove();
-  }, [page]);
+  }, [page, expanded]);
   function send() {
     show(null);
     write("");
@@ -215,19 +246,14 @@ export default function Home() {
       )}
       {canUseCloud ? (
         <>
-          <Label bold>Voice</Label>
-          {choose(
-            "voice",
-            { shubh: "Shubh", ritu: "Ritu", device: "Device only" },
-            "shubh",
-          )}
+          <Label bold>AI assistant</Label>
           <Label muted>
-            Microphone audio goes to the configured server and speech provider.
-            Unmatched commands may go to an AI provider. Cloud voices use short
-            status messages. Never say or type secrets. Device voices need an
-            installed language.
+            Android turns speech into text and reads replies aloud. With AI on,
+            questions and unmatched commands go to your server and AI provider
+            as text with up to two recent AI exchanges. Close clears this
+            context. Known commands stay local. Never share private codes.
           </Label>
-          {toggle("Cloud commands", "cloud")}
+          {toggle("AI answers and commands", "cloud")}
         </>
       ) : (
         <Label muted>
@@ -239,13 +265,19 @@ export default function Home() {
       {cloud && (
         <Label bold>
           {server.data?.mock
-            ? "MOCK · Voice always gives “Open YouTube”"
+            ? "Demo mode · No live AI"
             : server.data
-              ? "Live providers configured"
-              : "Checking API · Voice may be unavailable"}
+              ? "AI provider · " + (server.data.reasoning ?? "configured")
+              : server.isError
+                ? "AI unavailable · Check server and token"
+                : "Checking AI connection…"}
         </Label>
       )}
-      {!cloud && toggle("Use phone speech service", "online")}
+      <Label muted>
+        Offline speech needs an installed language pack. The optional phone
+        speech service may send audio to its provider.
+      </Label>
+      {toggle("Use phone speech service", "online")}
       {toggle("Reduce animation", "reduce")}
     </>
   );
@@ -284,7 +316,7 @@ export default function Home() {
   const mood: Mood =
     phase === "Listening"
       ? "listening"
-      : ["Thinking", "Performing", "Transcribing"].includes(phase)
+      : ["Thinking", "Performing", "Observing"].includes(phase)
         ? "thinking"
         : phase === "Error"
           ? "error"
@@ -299,9 +331,7 @@ export default function Home() {
     { "en-IN": "English", "hi-IN": "हिन्दी", "bn-IN": "বাংলা" },
     "en-IN",
   );
-  const language = { "en-IN": "English", "hi-IN": "हिन्दी", "bn-IN": "বাংলা" }[
-    preferredLanguage()
-  ];
+
   const said = turns.findLast((t) => t.role === "you")?.text;
   const answer = turns.findLast((t) => t.role !== "you")?.text;
   const listenText = words(
@@ -317,6 +347,82 @@ export default function Home() {
   const home = (
     <Stage
       mood={mood}
+      conversation={
+        expanded &&
+        page === "Home" &&
+        !welcome && (
+          <Animated.View
+            entering={p.reduce === "on" ? undefined : FadeInDown.duration(180)}
+            style={{
+              backgroundColor: "#080D0C",
+              borderRadius: 24,
+              marginHorizontal: -12,
+              padding: 16,
+              gap: 10,
+              maxHeight: 300,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text
+                style={{ fontWeight: "600", fontSize: 16, color: "#80E9B9" }}
+              >
+                {words("Conversation", "बातचीत", "কথোপকথন")}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Collapse conversation"
+                hitSlop={10}
+                onPress={() => expand(false)}
+              >
+                <Ionicons name="chevron-up" color="white" size={22} />
+              </Pressable>
+            </View>
+            <ScrollView
+              accessibilityLiveRegion="polite"
+              nestedScrollEnabled
+              ref={conversation}
+              onContentSizeChange={() =>
+                conversation.current?.scrollToEnd({ animated: false })
+              }
+            >
+              {turns.slice(-6).map((turn, i) => (
+                <Text
+                  key={i}
+                  style={{
+                    fontSize: 16,
+                    lineHeight: 23,
+                    marginBottom: 5,
+                    color: turn.role === "you" ? "#AFEBD5" : "#F7FFF9",
+                    textAlign: turn.role === "you" ? "right" : "left",
+                  }}
+                >
+                  {turn.text}
+                </Text>
+              ))}
+              {turns.length === 0 && idle && (
+                <Text style={{ color: "#AFEBD5", fontSize: 16 }}>
+                  {words(
+                    "Tap the mic to start.",
+                    "बोलने के लिए माइक दबाएँ।",
+                    "মাইক চাপুন।",
+                  )}
+                </Text>
+              )}
+              {partial || mood === "listening" ? (
+                <Text style={{ color: "#FFCD91", fontSize: 16 }}>
+                  {partial || heard || listenText}
+                </Text>
+              ) : null}
+            </ScrollView>
+          </Animated.View>
+        )
+      }
       reduce={p.reduce === "on"}
       status={
         idle
@@ -330,7 +436,9 @@ export default function Home() {
                   "বলুন “ইউটিউব খোলো”",
                 )
             : mood === "thinking"
-              ? words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
+              ? speaking
+                ? words("Speaking…", "बोल रहा हूँ", "বলছি")
+                : words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
               : ""
       }
       title={
@@ -339,7 +447,7 @@ export default function Home() {
           : mood === "listening"
             ? heard || listenText
             : mood === "thinking"
-              ? heard || said || "…"
+              ? partial || heard || said || "…"
               : (answer ?? "")
       }
       said={mood === "done" || mood === "error" ? said : undefined}
@@ -386,6 +494,7 @@ export default function Home() {
               label: words("Close", "बंद करें", "বন্ধ"),
               press: () => {
                 show(null);
+                expand(false);
                 stop(true);
               },
             }
@@ -409,7 +518,7 @@ export default function Home() {
       {notice && <Label muted>{notice}</Label>}
       {cloud && server.data?.mock && (
         <Label muted size={15}>
-          MOCK · Fixed voice example: Open YouTube
+          Demo mode · Local commands work. AI answers are off.
         </Label>
       )}
       {mood === "error" && offer && (
@@ -447,7 +556,7 @@ export default function Home() {
           <Button
             key={i}
             label={v.address}
-            press={() => void submit("Choose destination", false, v)}
+            press={() => void submit("Choose destination", v)}
           />
         ))}
       {pending?.step === "contact" && (
@@ -458,7 +567,7 @@ export default function Home() {
             attempt(async () => {
               const person = await native.pick();
               if (person && useAssistant.getState().pending === pending)
-                await submit("Choose contact", false, undefined, person);
+                await submit("Choose contact", undefined, person);
             })
           }
         />
@@ -617,7 +726,7 @@ export default function Home() {
       </Label>
       <Label muted>
         The service can inspect accessible text and controls, identify the
-        current app and show a floating button. It reads supported screens aloud
+        current app and show a voice notch. It reads supported screens aloud
         locally and can scroll or go back when asked. No screen content is saved
         or shared. Disable the service in Android Accessibility at any time.
       </Label>
@@ -626,26 +735,30 @@ export default function Home() {
         press={() =>
           ask(
             "Open Android Accessibility?",
-            "Allow access only if you want the floating button, screen reading or navigation described above.",
+            "Allow access only if you want the voice notch, screen reading or navigation described above.",
             () => native.launch("access", "", "", 0),
           )
         }
       />
       {connected && (
         <Button
-          label={bubble ? "Hide floating button" : "Show floating button"}
+          label={bubble ? "Hide voice notch" : "Show voice notch"}
           press={() =>
             attempt(async () => {
-              await native.bubble(!bubble, preferredLanguage());
+              await native.bubble(
+                !bubble,
+                preferredLanguage(),
+                p.reduce === "on",
+              );
               setBubble(!bubble);
             })
           }
         />
       )}
       <Label muted>
-        Hold the button for Read aloud, Stop and Close. Microphone access is
-        used only for speech. Notifications deliver reminders. No location
-        permission is required.
+        The notch stays on your Home screen and above other apps when you
+        swipe Saathi away. It hides while your phone is locked. Tap to reopen
+        Saathi and speak. Hold for Read aloud, Stop or Hide.
       </Label>
       <Button
         label="Manage app permissions"
@@ -681,7 +794,11 @@ export default function Home() {
             "This removes reminders, saved details, preferences, history and your server token.",
             async () => {
               stop(true);
-              await native.bubble(false, preferredLanguage());
+              await native.bubble(
+                false,
+                preferredLanguage(),
+                p.reduce === "on",
+              );
               await SecureStore.deleteItemAsync("token");
               await db("wipe");
               write("");
@@ -701,57 +818,68 @@ export default function Home() {
         <StatusBar style={c === night ? "light" : "dark"} />
         <KeyboardAvoidingView behavior="height" style={{ flex: 1 }}>
           <View
-            style={[
-              st.row,
-              {
-                paddingHorizontal: 20,
-                paddingVertical: 8,
-                justifyContent: "space-between",
-              },
-            ]}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              justifyContent: "space-between",
+            }}
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Home"
-              onPress={() => navigate("Home")}
-              style={[st.row, { minHeight: 52 }]}
-            >
-              <View
-                style={{
-                  backgroundColor: "#176B52",
-                  padding: 9,
-                  borderRadius: 20,
-                }}
-              >
-                <Ionicons
-                  name={page === "Home" ? "leaf" : "arrow-back"}
-                  size={24}
-                  color="white"
+            {ready && !welcome && page === "Home" ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Assistant settings"
+                  onPress={() => {
+                    stop();
+                    navigate("Settings");
+                  }}
+                  style={headerButton}
+                >
+                  <Ionicons name="options-outline" size={25} color={c.ink} />
+                </Pressable>
+                <VoiceNotch
+                  mood={mood}
+                  phase={phase}
+                  expand={() => expand(!expanded)}
+                  language={preferredLanguage()}
+                  reduce={p.reduce === "on"}
+                  speaking={speaking}
+                  mic={() => {
+                    show(null);
+                    expand(true);
+                    void mic();
+                  }}
+                  stop={() => {
+                    stop();
+                    expand(false);
+                  }}
                 />
-              </View>
-              <Label size={24} bold>
-                {name}
-              </Label>
-            </Pressable>
-            {!welcome && page === "Home" && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose language"
+                  onPress={() => show(panel === "language" ? null : "language")}
+                  style={headerButton}
+                >
+                  <Ionicons name="language-outline" size={25} color={c.ink} />
+                </Pressable>
+              </>
+            ) : (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Choose language"
-                onPress={() => show(panel === "language" ? null : "language")}
-                style={{
-                  minHeight: 48,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 8,
-                  paddingHorizontal: 14,
-                }}
+                accessibilityLabel="Home"
+                onPress={() => navigate("Home")}
+                style={[st.row, { minHeight: 48 }]}
               >
-                <Text
-                  style={{ fontSize: 17, color: c.green, fontWeight: "600" }}
-                >
-                  {language}
-                </Text>
-                <Ionicons name="chevron-down" size={16} color={c.green} />
+                <Ionicons
+                  name={welcome ? "leaf" : "arrow-back"}
+                  size={24}
+                  color={c.green}
+                />
+                <Label size={24} bold>
+                  {name}
+                </Label>
               </Pressable>
             )}
           </View>

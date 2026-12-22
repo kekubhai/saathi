@@ -8,6 +8,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Launcher from "expo-intent-launcher";
 import { Button, Label, Theme, day, night } from "../components/Controls";
+import { VoiceNotch } from "../components/VoiceNotch";
 import { Stage, type Mood } from "../components/Stage";
 import { appName, local, unsafe, type Plan } from "../services/policy";
 import { quiet, useVoice } from "../services/voice";
@@ -180,11 +181,17 @@ export default function ExpoGo() {
       feel("error");
     }
   }
+  function onMic() {
+    if (mood !== "listening") listen();
+    else if (text) void run(text);
+    else reset();
+  }
   const idle = mood === "idle";
   return (
     <Theme.Provider value={colors}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
         <KeyboardAvoidingView behavior="height" style={{ flex: 1 }}>
+          <VoiceNotch mood={mood} mic={onMic} stop={reset} />
           <Stage
             mood={mood}
             status={
@@ -240,11 +247,7 @@ export default function ExpoGo() {
                 : undefined
             }
             micLabel={mood === "listening" ? "Finish" : "Tap to speak"}
-            mic={() => {
-              if (mood !== "listening") listen();
-              else if (text) void run(text);
-              else reset();
-            }}
+            mic={onMic}
             left={{ icon: "close", label: "Close", press: reset }}
             right={{ icon: "keypad-outline", label: "Type", press: listen }}
           >
