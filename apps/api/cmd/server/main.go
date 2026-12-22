@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	p "saathi/internal/providers"
 	"strconv"
@@ -61,14 +62,27 @@ type api struct {
 
 func setup() *api {
 	a := &api{mock: os.Getenv("ENABLE_MOCK_PROVIDERS") == "true", token: os.Getenv("API_TOKEN"), timeout: time.Duration(num("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second}
-	if os.Getenv("APP_ENV") != "development" && (len(a.token) < 32 || a.mock || os.Getenv("DATABASE_URL") == "") {
+	development := os.Getenv("APP_ENV") == "development"
+	var sdk p.SDK
+	if !a.mock {
+		var err error
+		sdk, err = p.Settings()
+		if err != nil {
+			if development && os.Getenv("ENABLE_MOCK_PROVIDERS") == "auto" && errors.Is(err, p.NoKey) {
+				a.mock = true
+			} else {
+				panic(err)
+			}
+		}
+	}
+	if !development && (len(a.token) < 32 || a.mock || os.Getenv("DATABASE_URL") == "") {
 		panic("production requires DATABASE_URL, API_TOKEN (32+ characters), and live providers")
 	}
 	if a.timeout <= 0 || a.timeout > 90*time.Second {
 		panic("invalid timeout")
 	}
-	if !a.mock && (num("DAILY_BUDGET_MICRO_INR", 0) == 0 || num("STT_PER_SECOND", 0) == 0 || num("TTS_PER_CHARACTER", 0) == 0 || num("LLM_PER_TOKEN", 0) == 0) {
-		panic("set positive budget and all three usage rates before live use")
+	if !a.mock && (num("DAILY_BUDGET_MICRO_INR", 0) == 0 || num("LLM_PER_TOKEN", 0) == 0) {
+		panic("set positive DAILY_BUDGET_MICRO_INR and LLM_PER_TOKEN before live use")
 	}
 	if d := os.Getenv("DATABASE_URL"); d != "" {
 		var e error
@@ -83,18 +97,22 @@ func setup() *api {
 		a.brain = p.Mock{}
 	} else {
 		client := func(kind, model string) p.Client {
-			return p.Client{HTTP: &http.Client{Timeout: a.timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Kind: kind, Key: os.Getenv(strings.ToUpper(kind) + "_API_KEY"), Model: os.Getenv(model + "_MODEL")}
+			return p.Client{HTTP: &http.Client{Timeout: a.timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Key: os.Getenv(strings.ToUpper(kind) + "_API_KEY"), Model: os.Getenv(model + "_MODEL")}
 		}
 		if env("DEFAULT_STT_PROVIDER", "sarvam") != "sarvam" || env("DEFAULT_TTS_PROVIDER", "sarvam") != "sarvam" {
 			panic("unsupported speech provider")
 		}
 		a.stt = client("sarvam", "SARVAM_STT")
 		a.tts = client("sarvam", "SARVAM_TTS")
-		kind := env("DEFAULT_REASONING_PROVIDER", "gemini")
-		if kind != "gemini" && kind != "openai" {
-			panic("unsupported reasoning provider")
+		if _, err := exec.LookPath("node"); err != nil {
+			panic("install Node 22+ for the AI SDK")
 		}
-		a.brain = client(kind, strings.ToUpper(kind))
+		for _, path := range []string{"ai/worker.mjs", "node_modules/ai/package.json"} {
+			if _, err := os.Stat(path); err != nil {
+				panic("run npm ci and start the API from apps/api")
+			}
+		}
+		a.brain = sdk
 	}
 	return a
 }
@@ -113,7 +131,15 @@ func decode(r *http.Request, v any) bool {
 }
 func language(s string) bool { return s == "en-IN" || s == "hi-IN" || s == "bn-IN" }
 func valid(r p.Request) bool {
-	return language(r.Language) && strings.TrimSpace(r.Text) != "" && len(r.Text) <= 1200 && len(r.Pending) <= 60 && len(r.Now) <= 40 && !p.Sensitive.MatchString(r.Text+" "+r.Pending)
+	if len(r.History) > 2 {
+		return false
+	}
+	for _, h := range r.History {
+		if len(h.Question) > 1200 || len(h.Answer) > 900 || p.Sensitive.MatchString(h.Question+" "+h.Answer) {
+			return false
+		}
+	}
+	return language(r.Language) && strings.TrimSpace(r.Text) != "" && len(r.Text) <= 1200 && len(r.Pending) <= 60 && len(r.Now) <= 80 && !p.Sensitive.MatchString(r.Text+" "+r.Pending)
 }
 func audio(b []byte) bool {
 	if len(b) <= 44 || len(b) > 44+32000*min(num("MAX_AUDIO_DURATION_SECONDS", 30), 30) || len(b)%2 != 0 {
@@ -149,6 +175,9 @@ func (a *api) reserve(ctx context.Context, cost, seconds, chars int) bool {
 }
 func (a *api) account() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(a.token))) }
 func (a *api) interpret(ctx context.Context, r p.Request) (obj, error) {
+	return a.generate(ctx, r, nil)
+}
+func (a *api) generate(ctx context.Context, r p.Request, emit func(string) error) (obj, error) {
 	if !valid(r) {
 		return nil, p.Invalid
 	}
@@ -156,7 +185,14 @@ func (a *api) interpret(ctx context.Context, r p.Request) (obj, error) {
 	if !a.reserve(ctx, rate*4096, 0, 0) {
 		return nil, errors.New("quota")
 	}
-	plan, t, e := a.brain.Interpret(ctx, r)
+	var plan p.Plan
+	var t int
+	var e error
+	if streaming, ok := a.brain.(p.Streamer); ok && emit != nil {
+		plan, t, e = streaming.Stream(ctx, r, emit)
+	} else {
+		plan, t, e = a.brain.Interpret(ctx, r)
+	}
 	if a.db != nil && t > 0 {
 		_, _ = a.db.Exec(ctx, "UPDATE usage_daily SET tokens=tokens+$1 WHERE day=$2 AND account=$3", t, time.Now().UTC().Format("2006-01-02"), a.account())
 	}
@@ -234,14 +270,6 @@ func (a *api) singleAccount() http.Handler {
 			fail(w, 503, "check_database_and_migrations")
 			return
 		}
-		if !a.mock {
-			for _, v := range []any{a.brain, a.stt, a.tts} {
-				if c, ok := v.(p.Client); ok && (c.Key == "" || c.Model == "") {
-					fail(w, 503, "configure_provider_key_and_model")
-					return
-				}
-			}
-		}
 		send(w, 200, obj{"ready": true})
 	})
 	r.Route("/api/v1", func(r chi.Router) {
@@ -273,7 +301,11 @@ func (a *api) singleAccount() http.Handler {
 		})
 		for _, path := range []string{"/providers/status", "/config"} {
 			r.Get(path, func(w http.ResponseWriter, r *http.Request) {
-				send(w, 200, obj{"mock": a.mock, "reasoning": env("DEFAULT_REASONING_PROVIDER", "gemini"), "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
+				provider := "mock"
+				if sdk, ok := a.brain.(p.SDK); ok {
+					provider = sdk.Provider
+				}
+				send(w, 200, obj{"mock": a.mock, "reasoning": provider, "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
 			})
 		}
 		for _, path := range []string{"interpret", "chat", "clarify"} {
@@ -287,6 +319,33 @@ func (a *api) singleAccount() http.Handler {
 				result(w, v, e)
 			})
 		}
+		r.Post("/assistant/stream", func(w http.ResponseWriter, r *http.Request) {
+			var input p.Request
+			if !decode(r, &input) || !valid(input) {
+				fail(w, 400, "invalid_command")
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("X-Accel-Buffering", "no")
+			enc := json.NewEncoder(w)
+			started := false
+			v, err := a.generate(r.Context(), input, func(sentence string) error {
+				started = true
+				if err := enc.Encode(obj{"sentence": sentence}); err != nil {
+					return err
+				}
+				return http.NewResponseController(w).Flush()
+			})
+			if err != nil {
+				if !started {
+					result(w, nil, err)
+				} else {
+					_ = enc.Encode(obj{"error": "interrupted"})
+				}
+				return
+			}
+			_ = enc.Encode(v)
+		})
 		r.Get("/assistant/stream", func(w http.ResponseWriter, r *http.Request) {
 			c, e := websocket.Accept(w, r, nil)
 			if e != nil {
@@ -309,6 +368,10 @@ func (a *api) singleAccount() http.Handler {
 			c.Close(websocket.StatusNormalClosure, "done")
 		})
 		r.Post("/speech/transcribe", func(w http.ResponseWriter, r *http.Request) {
+			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("STT_PER_SECOND", 0) == 0) {
+				fail(w, 503, "legacy_speech_disabled")
+				return
+			}
 			b, e := io.ReadAll(r.Body)
 			if e != nil || !audio(b) {
 				fail(w, 400, "expected_16khz_mono_pcm_wav")
@@ -324,6 +387,10 @@ func (a *api) singleAccount() http.Handler {
 			result(w, obj{"transcript": v.Text, "language": v.Language, "mock": a.mock, "estimated_micro_inr": cost}, e)
 		})
 		r.Post("/speech/synthesize", func(w http.ResponseWriter, r *http.Request) {
+			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("TTS_PER_CHARACTER", 0) == 0) {
+				fail(w, 503, "legacy_speech_disabled")
+				return
+			}
 			var v p.Voice
 			if !decode(r, &v) || !language(v.Language) || len(v.Text) == 0 || len(v.Text) > 1000 || p.Sensitive.MatchString(v.Text) || v.Pace < 0.5 || v.Pace > 2 || (v.Speaker != "shubh" && v.Speaker != "ritu") {
 				fail(w, 400, "invalid_voice")

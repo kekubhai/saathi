@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +129,117 @@ func TestStream(t *testing.T) {
 	var status, plan obj
 	if wsjson.Read(ctx, c, &status) != nil || status["state"] != "thinking" || wsjson.Read(ctx, c, &plan) != nil || plan["mock"] != true {
 		t.Fatal(status, plan)
+	}
+}
+
+// Exercise the real Node worker and AI SDK against a local chat provider.
+// The same Go validator scrutinizes responses from all providers.
+func TestAIWorker(t *testing.T) {
+	t.Chdir("../..")
+	if _, err := os.Stat("node_modules/ai/package.json"); err != nil {
+		t.Skip("npm ci required for SDK integration")
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("wrong request")
+		}
+		data, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(data, []byte("Why is the sky blue")) || bytes.Contains(data, []byte("fixture")) {
+			t.Error("invalid body")
+		}
+		plan := obj{"tool": "answer", "target": "", "detail": "Air scatters blue light.", "at": "", "language": "en-IN"}
+		if bytes.Contains(data, []byte("bad response")) {
+			plan["confirmed"] = true
+		}
+		raw, _ := json.Marshal(plan)
+		send(w, 200, obj{"choices": []obj{{"index": 0, "message": obj{"role": "assistant", "content": string(raw)}, "finish_reason": "stop"}}, "usage": obj{"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}})
+	}))
+	defer provider.Close()
+	testAPI(t)
+	for k, v := range map[string]string{"ENABLE_MOCK_PROVIDERS": "false", "AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
+		t.Setenv(k, v)
+	}
+	h := setup().routes()
+	path := "/api/v1/assistant/interpret"
+	for _, suffix := range []string{"", "bad response"} {
+		w := call(h, path, `{"text":"Why is the sky blue? `+suffix+`","language":"en-IN"}`)
+		if suffix == "" && (w.Code != 200 || !strings.Contains(w.Body.String(), "Air scatters") || !strings.Contains(w.Body.String(), `"tokens":9`)) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if suffix != "" && w.Code != 422 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestStreamingAI(t *testing.T) {
+	t.Chdir("../..")
+	if _, err := os.Stat("node_modules/ai/package.json"); err != nil {
+		t.Skip("npm ci required for SDK integration")
+	}
+	release := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(data, []byte("prior question")) || !bytes.Contains(data, []byte(`"tools"`)) {
+			t.Error("missing context or tool schema")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		event := func(delta obj, finish any) {
+			b, _ := json.Marshal(obj{"choices": []obj{{"index": 0, "delta": delta, "finish_reason": finish}}})
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			w.(http.Flusher).Flush()
+		}
+		if bytes.Contains(data, []byte("video request")) {
+			event(obj{"tool_calls": []obj{{"index": 0, "type": "function", "id": "p1", "function": obj{"name": "propose", "arguments": `{"tool":"open_app","target":"youtube","detail":"","at":"","language":"en-IN"}`}}}}, nil)
+			event(obj{}, "tool_calls")
+		} else {
+			event(obj{"content": "First sentence. "}, nil)
+			select {
+			case <-release:
+			case <-time.After(6 * time.Second):
+				t.Error("did not flush before completion")
+			}
+			event(obj{"content": "Second sentence."}, nil)
+			event(obj{}, "stop")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer provider.Close()
+	testAPI(t)
+	for k, v := range map[string]string{"ENABLE_MOCK_PROVIDERS": "false", "AI_STREAM": "true", "AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
+		t.Setenv(k, v)
+	}
+	service := httptest.NewServer(setup().routes())
+	defer service.Close()
+	for _, command := range []string{"question", "video request"} {
+		res, err := http.Post(service.URL+"/api/v1/assistant/stream", "application/json", strings.NewReader(`{"text":"`+command+`","language":"en-IN","history":[{"question":"prior question","answer":"prior answer"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		dec := json.NewDecoder(res.Body)
+		if command == "question" {
+			for i, want := range []string{"First sentence.", " Second sentence."} {
+				var first obj
+				if err := dec.Decode(&first); err != nil || first["sentence"] != want {
+					t.Fatal(first, err)
+				}
+				if i == 0 {
+					close(release)
+				}
+			}
+		}
+		var final struct {
+			Plan struct{ Tool, Target, Detail string }
+		}
+		if err := dec.Decode(&final); err != nil {
+			t.Fatal(err)
+		}
+		if command == "question" && final.Plan.Detail != "First sentence. Second sentence." {
+			t.Fatal(final)
+		}
+		if command == "video request" && final.Plan.Target != "youtube" {
+			t.Fatal(final)
+		}
 	}
 }
