@@ -117,12 +117,7 @@ func (c SDK) Stream(ctx context.Context, input Request, emit func(string) error)
 		return Plan{}, 0, Invalid
 	}
 	cmd := exec.CommandContext(ctx, "node", "ai/worker.mjs")
-	cmd.Env = []string{"NODE_ENV=production"}
-	for _, name := range []string{"SystemRoot", "PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"} {
-		if v, ok := os.LookupEnv(name); ok {
-			cmd.Env = append(cmd.Env, name+"="+v)
-		}
-	}
+	cmd.Env = workerEnv()
 	cmd.Stdin = bytes.NewReader(data)
 	reader, err := cmd.StdoutPipe()
 	if err != nil {
@@ -178,4 +173,17 @@ func (c SDK) Stream(ctx context.Context, input Request, emit func(string) error)
 		return Plan{}, 0, errors.New("AI SDK request failed")
 	}
 	return plan, tokens, nil
+}
+
+// Node fetch needs explicit proxy support on managed networks. Only forward
+// transport settings, never the server environment or other provider keys.
+func workerEnv() []string {
+	env := []string{"NODE_ENV=production", "NODE_USE_ENV_PROXY=1"}
+	for _, name := range []string{"SystemRoot", "PATH", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
 }

@@ -95,10 +95,16 @@ This entry supersedes the earlier cloud audio and movable button notes.
 
 The live SDK path was exercised with a loopback provider fixture, including early sentence delivery, structured action proposals, rejected extra fields and disconnect cancellation. OpenAI request formatting used an intercepted fetch. Browser checks used a scripted recognizer and synthetic tone at two phone widths in light and dark modes. The mobile tests mock the native bridge.
 
-**Pending verification.** No paid provider call, real microphone, emulator, physical phone, full Gradle APK build of this revision, Play review or live database integration. Check [device cases](docs/testing.md) and [provider settings](docs/setup.md#providers-and-quotas) before a pilot.
+**Pending verification.** No real microphone, emulator, physical phone, full Gradle APK build of this revision, Play review or live database integration. Check [device cases](docs/testing.md) and [provider settings](docs/setup.md#providers-and-quotas) before a pilot.
 
 ## Keep the voice notch available after closing Saathi
 
 An enabled accessibility service restores the saved notch independently of the app window. Returning Home exposes the overlay. Closing the task resets its status, clears pending voice activation and leaves the notch available. Locking hides the overlay, and unlocking restores it without listening. Force-stop, disabled accessibility or vendor restrictions can prevent restoration.
 
 TypeScript, 43 mobile tests and six Kotlin tests passed, including four new lifecycle tests. The service and lifecycle code compiled against Android API 36. Full APK and device verification remain pending. See the persistent notch checklist in [testing](docs/testing.md).
+
+## Live OpenAI streaming check
+
+The local Go API selected OpenAI with mocks disabled. A short test question reached `gpt-4.1-mini` through the Vercel AI SDK. The stream returned HTTP 200, one correct sentence and matching final text. The test server stopped after the check. Other providers and the Android voice path still need live testing.
+
+The worker now honors server proxy settings on managed networks. A regression test checks that unrelated credentials stay out of its environment. Go tests, go vet and both SDK tests passed.

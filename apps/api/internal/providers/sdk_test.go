@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +91,23 @@ func TestSDKCancellation(t *testing.T) {
 	case <-disconnected:
 	case <-time.After(3 * time.Second):
 		t.Fatal("still connected")
+	}
+}
+
+func TestWorkerProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:8080")
+	t.Setenv("no_proxy", "localhost")
+	t.Setenv("OPENAI_API_KEY", "unrelated")
+	t.Setenv("DATABASE_URL", "unrelated")
+	vars := map[string]string{}
+	for _, entry := range workerEnv() {
+		name, value, _ := strings.Cut(entry, "=")
+		vars[name] = value
+	}
+	if vars["NODE_USE_ENV_PROXY"] != "1" || vars["HTTPS_PROXY"] != "http://proxy.example:8080" || vars["no_proxy"] != "localhost" {
+		t.Fatal("worker missing proxy settings")
+	}
+	if vars["OPENAI_API_KEY"] != "" || vars["DATABASE_URL"] != "" {
+		t.Fatal("unexpected credential in worker environment")
 	}
 }

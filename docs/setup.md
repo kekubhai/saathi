@@ -26,6 +26,8 @@ Use x86_64 instead for an Intel emulator. Install the debug APK with `adb instal
 
 Install Node 22+ (24 recommended) and Go 1.25.4+. Run the API from `apps/api` so that the worker, schema and dependencies are in scope. Run `npm ci` there, copy `.env.example` to `.env` once and edit that file. Keep all keys and provider URLs on the server. Only the Saathi API address is public to Expo.
 
+On networks that require a proxy, use Node 24.5+ and set `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` as needed in the server environment. Include `localhost,127.0.0.1` in `NO_PROXY` for local model servers and tests.
+
 With the new example, set **one** key and run `go run ./cmd/server`. The default `AI_PROVIDER=auto` detects the following keys. If you use multiple keys, choose the provider explicitly. The selected provider's key takes priority over generic `AI_API_KEY`. Specify `AI_MODEL` to override the defaults below. Restart the server after changes.
 
 | AI_PROVIDER | Environment key | Default AI_MODEL |
