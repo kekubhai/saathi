@@ -80,3 +80,19 @@ For local web development run npx.cmd expo start --web --localhost from apps/mob
 Opening apps: Expo Go now opens WhatsApp and nine other known apps (it only knew YouTube and Maps). The Android build opens any installed app by name. The parser accepts natural phrasing and common Hindi and Bengali spellings. Voice: Listener.kt replaces OfflineVoice.kt and streams loudness and partial words. UI: Stage.tsx replaces VoiceOrb.
 
 All 32 Jest tests and TypeScript passed. Browser screenshots in light and dark used a scripted recognizer and a generated tone. No phone, emulator or real microphone test was run.
+## Native voice, streaming AI and the top notch
+
+This entry supersedes the earlier cloud audio and movable button notes.
+
+- **Phase 1 implemented.** The Go API invokes a Vercel AI SDK worker. Provider selection supports OpenAI, Gemini, Anthropic, OpenRouter, Vercel AI Gateway and configurable OpenAI-compatible servers. Completed sentences stream over HTTP. A structured tool proposes one phone action at a time. The phone validates and asks for review. Only the last two AI exchanges are shared as temporary context.
+- **Phase 2 implemented.** Native Android speech recognition now handles all mobile voice input. Local commands stay local. Partial words, amplitude, silence handling, cancellation, offline TTS and an ordered queue support speech during generation. The separate Android recognition fallback remains opt-in.
+- **Phase 3 implemented.** The notch has live listening feedback, task states, Stop and an expandable conversation. The optional top-center accessibility overlay brings Saathi to the foreground. Screen content and transcripts stay out of the external overlay.
+- **Phases 4 and 5 are interfaces only.** No new screen permissions, capture, realtime provider connections or autonomous agent were added.
+
+### Checks on the Linux cloud workspace
+
+43 Jest tests, 12 Go tests, two Node tests and two Kotlin action tests passed. TypeScript, go vet, the API build, Android and web bundle exports, Android prebuild and Expo autolinking passed. The Android API 36 classpath compile covered Actions, VoicePill, AssistService, Listener and Speech. The Go server's demo readiness, config and stream endpoints answered a local smoke test.
+
+The live SDK path was exercised with a loopback provider fixture, including early sentence delivery, structured action proposals, rejected extra fields and disconnect cancellation. OpenAI request formatting used an intercepted fetch. Browser checks used a scripted recognizer and synthetic tone at two phone widths in light and dark modes. The mobile tests mock the native bridge.
+
+**Pending verification.** No paid provider call, real microphone, emulator, physical phone, full Gradle APK build of this revision, Play review or live database integration. Check [device cases](docs/testing.md) and [provider settings](docs/setup.md#providers-and-quotas) before a pilot.

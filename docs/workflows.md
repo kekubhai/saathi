@@ -2,7 +2,8 @@
 
 | Request | Local checks | Result boundary |
 |---|---|---|
-| Launch app or settings | Exact local pattern or confirmed validated proposal, fixed packages | Android accepted dispatch or no app found |
+| General question | AI enabled, no local match, sensitive-text filter | Plain spoken response, no action execution |
+| Launch app or settings | Exact local pattern or confirmed validated proposal, local launcher labels, fixed packages for AI proposals | Android accepted dispatch or no app found |
 | Call or draft | Saved alias or user-picked number, strict number syntax, recipient and draft review | Dialer or composer requested. User places the call or sends |
 | Uber | Destination follow-up, saved label lookup, Android Geocoder, choose ambiguous result, confirm address | [Uber universal link](https://developer.uber.com/docs/riders/ride-requests/tutorials/deep-links/introduction) with coordinates and current pickup. User checks pickup, price and booking |
 | Reminder | Future time, title, confirmation, notifications, deterministic ID | Room insert and readback after requesting an inexact alarm and backup worker. Delivery may be late |

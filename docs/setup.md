@@ -6,7 +6,7 @@ Use Node 24, npm, Go 1.25.4 or newer, JDK 17 and Android Studio. Install Android
 
 Start the two processes in the [README](../README.md). The server loads apps/api/.env from its working directory. Check with `Invoke-RestMethod http://127.0.0.1:8080/ready`. Health checks are public. A failed readiness check identifies missing credentials or an unapplied migration.
 
-On an Android Studio emulator, use the default http://10.0.2.2:8080 for the API and ws://10.0.2.2:8080 for optional WebSocket clients. On a physical phone use the USB reverse commands in the README or a private HTTPS endpoint. With USB reverse, point the development launcher at http://127.0.0.1:8081. Restart Metro after changing public variables. For LAN testing use a trusted TLS proxy and a unique API token. Never expose the unauthenticated development listener. Cleartext is for local debugging only. Set APP_NAME in apps/mobile/.env before prebuild to rename the application. Use EXPO_PUBLIC_API_URL for the API base without a trailing slash. The mobile client currently uses REST. The WS and debug examples reserve names for future client configuration.
+On an Android Studio emulator, use the default http://10.0.2.2:8080 for the API and ws://10.0.2.2:8080 for optional WebSocket clients. On a physical phone use the USB reverse commands in the README or a private HTTPS endpoint. With USB reverse, point the development launcher at http://127.0.0.1:8081. Restart Metro after changing public variables. For LAN testing use a trusted TLS proxy and a unique API token. Never expose the unauthenticated development listener. Cleartext is for local debugging only. Set APP_NAME in apps/mobile/.env before prebuild to rename the application. Use EXPO_PUBLIC_API_URL for the API base without a trailing slash. The mobile client uses HTTP with newline-delimited JSON for streaming. Disable response buffering on this route in your reverse proxy. The WS and debug examples reserve names for future client configuration.
 
 ## Build without launching
 
@@ -24,7 +24,35 @@ Use x86_64 instead for an Intel emulator. Install the debug APK with `adb instal
 
 ## Providers and quotas
 
-Leave ENABLE_MOCK_PROVIDERS=true for local testing with no AI charges. To enable live speech and reasoning set it to false, set SARVAM_API_KEY and GEMINI_API_KEY (or DEFAULT_REASONING_PROVIDER=openai and OPENAI_API_KEY) and review the model variables. Configure positive STT_PER_SECOND, TTS_PER_CHARACTER and LLM_PER_TOKEN values in millionths of a rupee using conservative current prices. Set DAILY_BUDGET_MICRO_INR and DAILY_USER_REQUEST_LIMIT per token. A value of 1000000 micro-rupees is ₹1. The expense estimate is approximate. Configure provider-side caps too. Failed requests consume reservations. The server conservatively reserves 4096 tokens per reasoning call and reports actual token counts if supplied. The database-free development meter resets on restart. Daily counters use UTC. Speech upload is a canonical 16 kHz, mono, signed 16-bit WAV up to 30 seconds.
+Install Node 22+ (24 recommended) and Go 1.25.4+. Run the API from `apps/api` so that the worker, schema and dependencies are in scope. Run `npm ci` there, copy `.env.example` to `.env` once and edit that file. Keep all keys and provider URLs on the server. Only the Saathi API address is public to Expo.
+
+With the new example, set **one** key and run `go run ./cmd/server`. The default `AI_PROVIDER=auto` detects the following keys. If you use multiple keys, choose the provider explicitly. The selected provider's key takes priority over generic `AI_API_KEY`. Specify `AI_MODEL` to override the defaults below. Restart the server after changes.
+
+| AI_PROVIDER | Environment key | Default AI_MODEL |
+|---|---|---|
+| openai | OPENAI_API_KEY | gpt-4.1-mini |
+| google | GOOGLE_GENERATIVE_AI_API_KEY or GEMINI_API_KEY | gemini-2.5-flash |
+| anthropic | ANTHROPIC_API_KEY | claude-haiku-4-5 |
+| openrouter | OPENROUTER_API_KEY | openai/gpt-4.1-mini |
+| gateway | AI_GATEWAY_API_KEY | openai/gpt-4.1-mini |
+| compatible | AI_API_KEY | Required along with AI_BASE_URL |
+
+For OpenAI-compatible services, use the provider's API root, omitting `/chat/completions`. For example, a local model server accepting a bearer token could use the following settings with its own model ID.
+
+```dotenv
+AI_PROVIDER=compatible
+AI_BASE_URL=http://127.0.0.1:11434/v1
+AI_MODEL=qwen3:8b
+AI_API_KEY=local
+```
+
+`AI_BASE_URL` overrides the selected provider's destination. Use only a trusted API root that speaks its protocol. HTTPS is required except on loopback. Clear this setting when switching providers. OpenRouter defaults to https://openrouter.ai/api/v1. Model access, regional availability and tool support vary. Use a streaming, tool-capable model or set `AI_STREAM=false` to receive one validated JSON plan and speak the full reply. An arbitrary key alone cannot identify a custom endpoint.
+
+In development, `ENABLE_MOCK_PROVIDERS=auto` uses mocks when no key is detected in auto mode. `true` forces demo mode. `false` fails on missing credentials. There is no automatic fallback on provider errors. For an older .env, replace the forced mock setting, set AI_PROVIDER, and replace zero LLM and budget values. Android no longer requires a Sarvam account. Legacy audio endpoints are optional and require separate credentials and positive speech rates in live mode.
+
+Enable **AI answers and commands** in the Android app. The setting is available for development builds or builds with an HTTPS `EXPO_PUBLIC_API_URL`. Use the private server token field if the API requires it. Check `/api/v1/config` for mock mode and provider selection. Readiness checks configuration and database connectivity only. Test with a real, non-sensitive question to establish provider access.
+
+The example pricing is illustrative. Set `LLM_PER_TOKEN` in micro-rupees and `DAILY_BUDGET_MICRO_INR` according to the model and expected usage. Each request reserves 4096 tokens, even on failure. Set a provider-side cap, especially for retries and model reasoning. Adjust DAILY_USER_REQUEST_LIMIT per token. Usage resets at UTC midnight and also at process restart when no database is configured.
 
 Set API_TOKEN to a random bearer secret of at least 32 characters per user and optionally list additional distinct secrets in ADDITIONAL_API_TOKENS separated by commas. Enter one user's token in Settings. Use a separate secret store for provider keys. A new user token creates a new usage bucket. This is a small private pilot provisioning model. Add account lifecycle management before broad rollout.
 
