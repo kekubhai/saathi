@@ -96,3 +96,9 @@ This entry supersedes the earlier cloud audio and movable button notes.
 The live SDK path was exercised with a loopback provider fixture, including early sentence delivery, structured action proposals, rejected extra fields and disconnect cancellation. OpenAI request formatting used an intercepted fetch. Browser checks used a scripted recognizer and synthetic tone at two phone widths in light and dark modes. The mobile tests mock the native bridge.
 
 **Pending verification.** No paid provider call, real microphone, emulator, physical phone, full Gradle APK build of this revision, Play review or live database integration. Check [device cases](docs/testing.md) and [provider settings](docs/setup.md#providers-and-quotas) before a pilot.
+
+## Keep the voice notch available after closing Saathi
+
+An enabled accessibility service restores the saved notch independently of the app window. Returning Home exposes the overlay. Closing the task resets its status, clears pending voice activation and leaves the notch available. Locking hides the overlay, and unlocking restores it without listening. Force-stop, disabled accessibility or vendor restrictions can prevent restoration.
+
+TypeScript, 43 mobile tests and six Kotlin tests passed, including four new lifecycle tests. The service and lifecycle code compiled against Android API 36. Full APK and device verification remain pending. See the persistent notch checklist in [testing](docs/testing.md).

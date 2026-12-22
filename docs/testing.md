@@ -39,3 +39,7 @@ In apps/mobile run `npm ci`, `npm run typecheck`, `npm test` and `npx expo expor
 3. Exercise all three language settings, Hinglish, missing voices, microphone denial, silence, manual finish and backgrounding. Confirm the system recognizer asks before network-capable use.
 4. With a configured provider, ask two related questions. Check first-sentence latency and exact playback order. Stop mid-answer and confirm queued speech and context are discarded. Inspect requests for text only.
 5. Request an action outside the local grammar. Check review and cancellation, then explicit confirmation with disposable data. Keep calls, messages, bookings and purchases unfinished.
+
+### Persistent notch acceptance on Android
+
+Enable the accessibility service and Show voice notch. Press Home, open another app and swipe Saathi out of Recents during a voice turn. Check that only one idle notch remains and audio stops. Tap it once and verify that the app opens and requests a single foreground turn. Lock and unlock without tapping. The notch should disappear and return without activating voice. Repeat after a service reconnect, then hide the notch and confirm it stays hidden through a reconnect. Check force-stop separately. Android may suspend the service until Saathi is reopened or the service is re-enabled.

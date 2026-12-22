@@ -3,7 +3,6 @@ package dev.saathi.core
 import android.content.Context
 import android.content.Intent
 import android.location.Geocoder
-import android.os.SystemClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
@@ -26,24 +25,30 @@ class SaathiModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("Saathi")
         Events("command", "voice")
-        OnCreate { AssistService.event = { sendEvent("command", mapOf("action" to it)) } }
+        OnCreate {
+            AssistService.event = { sendEvent("command", mapOf("action" to it)) }
+            if (appContext.currentActivity?.hasWindowFocus() == true) AssistService.foreground(true)
+        }
         OnActivityEntersForeground { AssistService.foreground(true) }
         OnActivityEntersBackground {
             AssistService.foreground(false)
             offline.cancel()
         }
+        OnActivityDestroys {
+            // The React runtime can survive the last Activity and deliver late events.
+            AssistService.taskClosed()
+            offline.cancel()
+            speech.stop()
+            sendEvent("command", mapOf("action" to "stop"))
+        }
         OnDestroy {
             AssistService.event = null
-            AssistService.foreground(false)
+            AssistService.taskClosed()
             offline.cancel()
             speech.close()
         }
         Function("takeTap") {
-            val time = AssistService.tapTime
-            if (appContext.currentActivity?.hasWindowFocus() == true) {
-                AssistService.tapTime = 0
-                time > 0 && SystemClock.elapsedRealtime() - time < 5000
-            } else false
+            AssistService.current?.takeTap(appContext.currentActivity?.hasWindowFocus() == true) == true
         }
         Function("end") {
             offline.end()
@@ -66,7 +71,7 @@ class SaathiModule : Module() {
         AsyncFunction("visible") { app: String -> AssistService.current?.visible(app) == true }
             .runOnQueue(Queues.MAIN)
         AsyncFunction("state") { state: String ->
-                AssistService.current?.status(state)
+                AssistService.current?.status(AssistService.lifecycle.appStatus(state))
                 Unit
             }
             .runOnQueue(Queues.MAIN)

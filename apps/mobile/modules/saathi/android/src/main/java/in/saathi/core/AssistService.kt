@@ -2,9 +2,16 @@ package dev.saathi.core
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.*
 import android.widget.*
@@ -14,16 +21,30 @@ class AssistService : AccessibilityService() {
     companion object {
         @Volatile var current: AssistService? = null
         @Volatile var event: ((String) -> Unit)? = null
-        @Volatile var tapTime = 0L
-        @Volatile var inApp = false
+        internal val lifecycle = NotchLifecycle()
+        private val main = Handler(Looper.getMainLooper())
+
         fun foreground(active: Boolean) {
-            inApp = active
-            android.os.Handler(android.os.Looper.getMainLooper()).post { current?.refresh() }
+            lifecycle.foreground(active)
+            main.post { current?.refresh() }
+        }
+
+        fun taskClosed() {
+            lifecycle.taskClosed()
+            main.post {
+                current?.apply {
+                    voice.stop()
+                    status("Idle")
+                    refresh()
+                }
+            }
         }
     }
 
     private val wm by lazy { requireNotNull(getSystemService(WindowManager::class.java)) }
     private val lock by lazy { requireNotNull(getSystemService(KeyguardManager::class.java)) }
+    private val power by lazy { requireNotNull(getSystemService(PowerManager::class.java)) }
+    private val unlocked get() = power.isInteractive && !lock.isKeyguardLocked && !lock.isDeviceLocked
     private val prefs by lazy { getSharedPreferences("bubble", 0) }
     private val voice by lazy { Speech(applicationContext) }
     private var overlay: LinearLayout? = null
@@ -45,10 +66,34 @@ class AssistService : AccessibilityService() {
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
 
-    override fun onServiceConnected() {
-        current = this
-        if (prefs.getBoolean("enabled", false)) show(true)
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                lifecycle.cancelTap()
+                overlay?.visibility = View.GONE
+                voice.stop()
+            } else refresh()
+        }
     }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        if (current !== this) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, RECEIVER_NOT_EXPORTED)
+            else registerReceiver(screen, filter)
+            current = this
+        }
+        // Restore from native preferences even when Expo hasn't started.
+        show(prefs.getBoolean("enabled", false))
+    }
+
+    fun takeTap(focused: Boolean) =
+        lifecycle.takeTap(SystemClock.elapsedRealtime(), focused, unlocked)
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         if (e?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -62,10 +107,31 @@ class AssistService : AccessibilityService() {
         voice.stop()
     }
 
-    override fun onDestroy() {
+    // Some Android versions omit this for bound services. The Expo host also
+    // handles activity destruction, and process rebinds use the saved preference.
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        taskClosed()
+        event?.invoke("stop")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun disconnect() {
+        if (current !== this) return
         current = null
+        unregisterReceiver(screen)
+        lifecycle.cancelTap()
         hide()
         voice.close()
+        state = "Idle"
+    }
+
+    override fun onUnbind(intent: Intent): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnect()
         super.onDestroy()
     }
 
@@ -84,7 +150,7 @@ class AssistService : AccessibilityService() {
 
     fun refresh() {
         val view = overlay ?: return
-        val visible = !inApp && !lock.isDeviceLocked
+        val visible = lifecycle.visible(prefs.getBoolean("enabled", false), unlocked)
         if (visible && view.visibility != View.VISIBLE) badge?.pop()
         view.visibility = if (visible) View.VISIBLE else View.GONE
     }
@@ -92,7 +158,10 @@ class AssistService : AccessibilityService() {
     fun show(enabled: Boolean) {
         hide()
         prefs.edit().putBoolean("enabled", enabled).apply()
-        if (!enabled) return
+        if (!enabled) {
+            lifecycle.cancelTap()
+            return
+        }
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         val params =
             WindowManager.LayoutParams(
@@ -141,7 +210,7 @@ class AssistService : AccessibilityService() {
             if (open) mic.pop()
         }
         fun stopSession() {
-            tapTime = 0
+            lifecycle.cancelTap()
             voice.stop()
             event?.invoke("stop")
             status("Idle")
@@ -150,14 +219,14 @@ class AssistService : AccessibilityService() {
         mic.setOnClickListener {
             expand(false)
             if (busy) stopSession()
-            else if (!lock.isDeviceLocked) {
+            else if (unlocked) {
                 packageManager.getLaunchIntentForPackage(packageName)?.let {
-                    tapTime = android.os.SystemClock.elapsedRealtime()
+                    lifecycle.tap(SystemClock.elapsedRealtime())
                     try {
                         startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                         event?.invoke("listen")
                     } catch (_: Exception) {
-                        tapTime = 0
+                        lifecycle.cancelTap()
                         status("Error")
                     }
                 }
@@ -173,6 +242,7 @@ class AssistService : AccessibilityService() {
         button("Hide notch") { stopSession(); show(false) }
         expand(false)
         mic.setOnLongClickListener { expand(true); true }
+        layout.visibility = View.GONE
         wm.addView(layout, params)
         overlay = layout
         refresh()

@@ -756,9 +756,9 @@ export default function Home() {
         />
       )}
       <Label muted>
-        Tap the notch above other apps to open Saathi and speak. Hold for Read
-        aloud, Stop or Hide. Microphone access is used only for speech.
-        Notifications deliver reminders. No location permission is required.
+        The notch stays on your Home screen and above other apps when you
+        swipe Saathi away. It hides while your phone is locked. Tap to reopen
+        Saathi and speak. Hold for Read aloud, Stop or Hide.
       </Label>
       <Button
         label="Manage app permissions"

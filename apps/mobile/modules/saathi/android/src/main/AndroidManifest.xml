@@ -4,7 +4,7 @@
 <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
 <package android:name="com.whatsapp.w4b"/></queries>
 <application>
-<service android:name="dev.saathi.core.AssistService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+<service android:name="dev.saathi.core.AssistService" android:stopWithTask="false" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
 <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
 <meta-data android:name="android.accessibilityservice" android:resource="@xml/assist"/>
 </service>

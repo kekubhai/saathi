@@ -32,7 +32,7 @@ Use the development build. Expo Go has a limited preview. If an APK is already i
 - Tap the black notch at the top to start a voice turn and expand the conversation. Tap its stop icon to cancel, or tap the lower microphone control to finish dictation. Hold the in-app notch to toggle the conversation.
 - In **Assistant settings**, turn on **AI answers and commands** to send unmatched requests as text. Ask “Why is the sky blue?” and then “Explain it more simply.” Replies use Android speech. Without a provider key the example API uses demo mode.
 - Known commands like “Mummy ko call lagao”, “গুগল ম্যাপস খোলো” and “Kal subah 8 baje dawa ka reminder laga do” work through the local parser. On-device speech needs Android 12+ with an installed recognition service and language pack. Typing is always available.
-- To activate above other apps, read the separate Accessibility disclosure, enable Saathi in Android settings and select **Show voice notch**. Tap to bring the app forward. Hold the overlay for options. Voice use does not require accessibility.
+- To activate above other apps, read the separate Accessibility disclosure, enable Saathi in Android settings and select **Show voice notch**. The notch stays on the Home screen and above other apps after you swipe Saathi out of Recents, while Android keeps the service connected. Tap to reopen Saathi and speak. Hold for options. It hides while locked. Force-stopping Saathi can interrupt it. Voice use does not require accessibility.
 
 Rebuild the Android app after updating the Kotlin module. Expo Go uses a limited keyboard-based preview. The browser previews local commands. Neither tests native voice, the system overlay or the live Android AI flow.
 
