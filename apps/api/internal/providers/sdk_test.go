@@ -26,13 +26,30 @@ func TestSettings(t *testing.T) {
 		if name == "compatible" {
 			continue
 		}
+		if name == "sarvam" {
+			t.Setenv(d.key, "fixture")
+			if _, err := Settings(); !errors.Is(err, NoKey) {
+				t.Fatal("a speech key must not turn on AI", err)
+			}
+			t.Setenv("AI_PROVIDER", name)
+		}
 		t.Setenv(d.key, "fixture")
 		c, err := Settings()
 		if err != nil || c.Provider != name || c.Key != "fixture" || c.Model != d.model {
 			t.Fatal(name, err)
 		}
+		if want := map[string]string{"openrouter": "https://openrouter.ai/api/v1", "sarvam": "https://api.sarvam.ai/v2"}[name]; c.BaseURL != want {
+			t.Fatal(name, c.BaseURL)
+		}
 		t.Setenv(d.key, "")
+		t.Setenv("AI_PROVIDER", "")
 	}
+	t.Setenv("SARVAM_API_KEY", "speech")
+	t.Setenv("OPENROUTER_API_KEY", "only")
+	if s, err := Settings(); err != nil || s.Provider != "openrouter" {
+		t.Fatal("speech key conflicts with the AI key", err)
+	}
+	t.Setenv("OPENROUTER_API_KEY", "")
 	t.Setenv("GEMINI_API_KEY", "one")
 	t.Setenv("OPENAI_API_KEY", "two")
 	if _, err := Settings(); err == nil {

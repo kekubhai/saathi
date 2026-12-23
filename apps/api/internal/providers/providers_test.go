@@ -33,7 +33,7 @@ func TestProviders(t *testing.T) {
 			t.Fatal("auth")
 		}
 		if r.URL.Path == "/speech-to-text" {
-			if r.FormValue("language_code") != "unknown" {
+			if r.FormValue("language_code") != "bn-IN" {
 				t.Fatal("form")
 			}
 			payload = object{"transcript": "hello", "language_code": "en-IN"}
@@ -44,7 +44,7 @@ func TestProviders(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
 	})}}
 
-	tr, e := c.Transcribe(context.Background(), []byte("sample"))
+	tr, e := c.Transcribe(context.Background(), []byte("sample"), "bn-IN")
 	if e != nil || tr.Text != "hello" {
 		t.Fatal(tr, e)
 	}
@@ -55,13 +55,13 @@ func TestProviders(t *testing.T) {
 }
 func TestFailure(t *testing.T) {
 	c := Client{}
-	if _, e := c.Transcribe(context.Background(), nil); !errors.Is(e, Missing) {
+	if _, e := c.Transcribe(context.Background(), nil, "bn-IN"); !errors.Is(e, Missing) {
 		t.Fatal(e)
 	}
 	c.Key = "fixture"
 	c.Model = "fixture"
 	c.HTTP = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) { return nil, errors.New("offline") })}
-	if _, e := c.Transcribe(context.Background(), nil); e == nil {
+	if _, e := c.Transcribe(context.Background(), nil, "bn-IN"); e == nil {
 		t.Fatal("silent fallback")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

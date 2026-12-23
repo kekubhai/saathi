@@ -36,6 +36,9 @@ interface Bridge {
   state(s: string): Promise<void>;
   bubble(on: boolean, lang: string, reduce: boolean): Promise<void>;
   recognize(lang: string, online: boolean): Promise<string>;
+  /** One spoken turn as base64 WAV. Only for the opt-in Sarvam service. */
+  record(): Promise<string>;
+  play(audio: string): Promise<void>;
   speak(text: string, lang: string, rate: number): Promise<void>;
   local(op: string, data: string): Promise<string>;
   pick(): Promise<Contact | null>;
@@ -65,6 +68,7 @@ export async function db(op = "list", body: Record<string, unknown> = {}) {
   return result;
 }
 export const pref = (id: string, value: string) => db("pref", { id, value });
+// Inlined at build time. Metro caches this file, so clear its cache after a change.
 export const endpoint =
   process.env.EXPO_PUBLIC_API_URL || (__DEV__ ? "http://10.0.2.2:8080" : "");
 export const canUseCloud =
@@ -85,6 +89,7 @@ export async function api<T>(
   signal?.addEventListener("abort", abort);
   const timer = setTimeout(abort, 31000);
   try {
+    const wav = data instanceof Uint8Array;
     const request = sentence
       ? (require("expo/fetch") as typeof import("expo/fetch")).fetch
       : fetch;
@@ -93,9 +98,13 @@ export async function api<T>(
       signal: timeout.signal,
       headers: {
         ...(token ? { Authorization: "Bearer " + token } : {}),
-        "Content-Type": "application/json",
+        "Content-Type": wav ? "audio/wav" : "application/json",
       },
-      body: data ? JSON.stringify(data) : undefined,
+      body: wav
+        ? (data.buffer as ArrayBuffer)
+        : data
+          ? JSON.stringify(data)
+          : undefined,
     });
     if (!res.ok)
       throw Error(
@@ -105,7 +114,9 @@ export async function api<T>(
             ? "Check provider keys and models"
             : res.status === 429
               ? "Daily limit or storage unavailable"
-              : "Request unavailable",
+              : res.status === 422
+                ? "Unclear"
+                : "Request unavailable",
       );
     if (
       sentence &&
@@ -125,5 +136,9 @@ export async function api<T>(
 export const config = () =>
   api(
     "config",
-    z.object({ mock: z.boolean(), reasoning: z.string().optional() }),
+    z.object({
+      mock: z.boolean(),
+      reasoning: z.string().optional(),
+      speech: z.boolean().optional(),
+    }),
   );

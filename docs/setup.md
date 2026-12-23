@@ -38,6 +38,9 @@ With the new example, set **one** key and run `go run ./cmd/server`. The default
 | openrouter | OPENROUTER_API_KEY | openai/gpt-4.1-mini |
 | gateway | AI_GATEWAY_API_KEY | openai/gpt-4.1-mini |
 | compatible | AI_API_KEY | Required along with AI_BASE_URL |
+| sarvam | SARVAM_API_KEY, shared with the Sarvam voice | sarvam-105b-conversations |
+
+Sarvam is only used when `AI_PROVIDER=sarvam` is set, because its key may be present just for speech. It calls [Sarvam Token Factory](https://docs.sarvam.ai/api/token-factory), which also hosts other open models. Set `AI_MODEL` to use one.
 
 For OpenAI-compatible services, use the provider's API root, omitting `/chat/completions`. For example, a local model server accepting a bearer token could use the following settings with its own model ID.
 
@@ -50,7 +53,7 @@ AI_API_KEY=local
 
 `AI_BASE_URL` overrides the selected provider's destination. Use only a trusted API root that speaks its protocol. HTTPS is required except on loopback. Clear this setting when switching providers. OpenRouter defaults to https://openrouter.ai/api/v1. Model access, regional availability and tool support vary. Use a streaming, tool-capable model or set `AI_STREAM=false` to receive one validated JSON plan and speak the full reply. An arbitrary key alone cannot identify a custom endpoint.
 
-In development, `ENABLE_MOCK_PROVIDERS=auto` uses mocks when no key is detected in auto mode. `true` forces demo mode. `false` fails on missing credentials. There is no automatic fallback on provider errors. For an older .env, replace the forced mock setting, set AI_PROVIDER, and replace zero LLM and budget values. Android no longer requires a Sarvam account. Legacy audio endpoints are optional and require separate credentials and positive speech rates in live mode.
+In development, `ENABLE_MOCK_PROVIDERS=auto` uses mocks when no key is detected in auto mode. `true` forces demo mode. `false` starts without AI answers when the key is missing, and AI requests return 503. Other invalid settings still stop startup. There is no automatic fallback on provider errors. For an older .env, replace the forced mock setting, set AI_PROVIDER, and replace zero LLM and budget values. Sarvam is optional. To offer its voices, set `SARVAM_API_KEY`, `SARVAM_STT_MODEL`, `SARVAM_TTS_MODEL` and positive `STT_PER_SECOND` and `TTS_PER_CHARACTER` rates. Each recording, AI request and spoken sentence counts toward the daily request limit.
 
 Enable **AI answers and commands** in the Android app. The setting is available for development builds or builds with an HTTPS `EXPO_PUBLIC_API_URL`. Use the private server token field if the API requires it. Check `/api/v1/config` for mock mode and provider selection. Readiness checks configuration and database connectivity only. Test with a real, non-sensitive question to establish provider access.
 

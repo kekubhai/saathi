@@ -29,6 +29,8 @@ var defaults = map[string]struct{ key, model string }{
 	"gateway":    {"AI_GATEWAY_API_KEY", "openai/gpt-4.1-mini"},
 	"compatible": {"AI_API_KEY", ""},
 	"openrouter": {"OPENROUTER_API_KEY", "openai/gpt-4.1-mini"},
+	// Sarvam Token Factory shares its key and credits with the speech service.
+	"sarvam": {"SARVAM_API_KEY", "sarvam-105b-conversations"},
 }
 
 var NoKey = errors.New("set a provider API key in apps/api/.env")
@@ -51,7 +53,8 @@ func Settings() (SDK, error) {
 	if kind == "" || kind == "auto" {
 		kind = ""
 		for name := range defaults {
-			if keyFor(name) == "" {
+			// A Sarvam key may be there only for speech, so it must be chosen by name.
+			if name == "sarvam" || keyFor(name) == "" {
 				continue
 			}
 			if kind != "" {
@@ -85,8 +88,8 @@ func Settings() (SDK, error) {
 	}
 	c.NoStream = os.Getenv("AI_STREAM") == "false"
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("AI_BASE_URL")), "/")
-	if kind == "openrouter" && c.BaseURL == "" {
-		c.BaseURL = "https://openrouter.ai/api/v1"
+	if c.BaseURL == "" {
+		c.BaseURL = map[string]string{"openrouter": "https://openrouter.ai/api/v1", "sarvam": "https://api.sarvam.ai/v2"}[kind]
 	}
 	if kind == "compatible" || c.BaseURL != "" {
 		u, err := url.Parse(c.BaseURL)

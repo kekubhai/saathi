@@ -108,3 +108,23 @@ TypeScript, 43 mobile tests and six Kotlin tests passed, including four new life
 The local Go API selected OpenAI with mocks disabled. A short test question reached `gpt-4.1-mini` through the Vercel AI SDK. The stream returned HTTP 200, one correct sentence and matching final text. The test server stopped after the check. Other providers and the Android voice path still need live testing.
 
 The worker now honors server proxy settings on managed networks. A regression test checks that unrelated credentials stay out of its environment. Go tests, go vet and both SDK tests passed.
+
+## Sarvam voice restored and server moved to a container · 23 December
+
+Sarvam is back as an opt-in voice in Settings, off by default. See [privacy](docs/privacy.md) for what it sends. The server now starts without an AI key instead of crashing.
+
+The API runs on Vercel (project saathi-api, Mumbai) at https://saathi-api-two.vercel.app from apps/api/Dockerfile, which includes Node for the AI worker. PORT is 8080. The database is a free Neon PostgreSQL in Singapore. Settings and secrets live in the Vercel project, production only. The daily cap is 100 requests and 50 rupees of estimated use per token.
+
+Checks run: 52 Jest tests, TypeScript, Go tests and vet, five SDK tests, and 10 Kotlin tests including a full compile of the native module. On the live server: health, database, sign-in, and Hindi and Bengali speech in both directions with generated audio. A temporary deployment with a dummy provider confirmed that the AI worker starts in the container.
+
+**Not tested:** any phone, emulator or real microphone.
+
+### Sarvam answers
+
+AI answers now use Sarvam Token Factory with the same key as the voice. OpenRouter, OpenAI, Gemini, Anthropic and custom endpoints still work by changing `AI_PROVIDER`. LLM_PER_TOKEN is 50, above Sarvam's introductory price of 10 to 25 rupees per million tokens. Check it again when that price ends on 31 December 2026.
+
+The final instructions were checked with 28 live requests in English, Hindi and Bengali. 26 gave a valid answer or action and the two private-code requests were refused. First words usually took about one second. Answers can be factually wrong. One called Delhi the largest city in India. Two offered to read the screen, which AI cannot do. Live tests also led to two fixes: long Hindi and Bengali answers now end at a full sentence instead of failing, and an action proposed after speech is dropped.
+
+A release APK (arm64) built from this branch before the server-only AI change contains the server address and no access token. It is signed with the debug key and has not been installed on a phone.
+
+Deploy from apps/api with `npx vercel@latest deploy --prod`. For the APK set EXPO_PUBLIC_API_URL to the address above and clear Metro's cache before the release build. Then save the access token in the app's settings.

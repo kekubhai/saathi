@@ -55,6 +55,7 @@ import {
   words,
 } from "../services/assistant";
 import { unsafe } from "../services/policy";
+import { sarvam } from "../services/sarvam";
 
 const name = Constants.expoConfig?.name ?? "Saathi";
 const headerButton = {
@@ -105,14 +106,15 @@ export default function Home() {
         ? night
         : day;
   const cloud = canUseCloud && p.cloud === "on";
+  const online = cloud || !!sarvam();
   const server = useQuery({
     queryKey: ["config"],
     queryFn: config,
-    enabled: cloud,
+    enabled: online,
   });
   const welcome = !p.setup;
   function save(key: string, value: string) {
-    if (key === "language" || key === "cloud" || key === "online") stop(true);
+    if (["language", "cloud", "online", "sarvam"].includes(key)) stop(true);
     if (connected && bubble && (key === "language" || key === "reduce")) {
       attempt(() =>
         native.bubble(
@@ -248,12 +250,28 @@ export default function Home() {
         <>
           <Label bold>AI assistant</Label>
           <Label muted>
-            Android turns speech into text and reads replies aloud. With AI on,
-            questions and unmatched commands go to your server and AI provider
-            as text with up to two recent AI exchanges. Close clears this
-            context. Known commands stay local. Never share private codes.
+            With AI on, questions and unmatched commands go to your server and
+            AI provider as text with up to two recent AI exchanges. Close clears
+            this context. Known commands stay local. Never share private codes.
           </Label>
           {toggle("AI answers and commands", "cloud")}
+          <Label bold>Voice</Label>
+          {choose(
+            "sarvam",
+            {
+              off: "Phone voice",
+              shubh: "Sarvam · Shubh",
+              ritu: "Sarvam · Ritu",
+            },
+            "off",
+          )}
+          <Label muted>
+            Sarvam is built for Indian languages, including Hindi and Bengali.
+            When you choose it, your voice recording goes to your server and
+            Sarvam each time you tap the mic. It also reads out AI answers and
+            short status messages. Contacts, addresses, reminders and screen
+            text are read by your phone’s own voice.
+          </Label>
         </>
       ) : (
         <Label muted>
@@ -267,11 +285,16 @@ export default function Home() {
           {server.data?.mock
             ? "Demo mode · No live AI"
             : server.data
-              ? "AI provider · " + (server.data.reasoning ?? "configured")
+              ? server.data.reasoning === ""
+                ? "AI answers are not set up on the server"
+                : "AI provider · " + (server.data.reasoning ?? "configured")
               : server.isError
                 ? "AI unavailable · Check server and token"
                 : "Checking AI connection…"}
         </Label>
+      )}
+      {sarvam() && server.data?.speech === false && (
+        <Label bold>Sarvam is not set up on the server</Label>
       )}
       <Label muted>
         Offline speech needs an installed language pack. The optional phone
@@ -333,7 +356,8 @@ export default function Home() {
   );
 
   const said = turns.findLast((t) => t.role === "you")?.text;
-  const answer = turns.findLast((t) => t.role !== "you")?.text;
+  const lastReply = turns.findLast((t) => t.role !== "you");
+  const answer = lastReply?.text;
   const listenText = words(
     "I’m listening…",
     "बोलिए, मैं सुन रहा हूँ…",
@@ -511,7 +535,10 @@ export default function Home() {
             : {
                 icon: "volume-high-outline",
                 label: words("Listen again", "फिर सुनें", "আবার শুনুন"),
-                press: () => attempt(() => playback(answer)),
+                press: () =>
+                  attempt(() =>
+                    playback(answer, undefined, lastReply?.shareable),
+                  ),
               }
       }
     >
@@ -756,9 +783,9 @@ export default function Home() {
         />
       )}
       <Label muted>
-        The notch stays on your Home screen and above other apps when you
-        swipe Saathi away. It hides while your phone is locked. Tap to reopen
-        Saathi and speak. Hold for Read aloud, Stop or Hide.
+        The notch stays on your Home screen and above other apps when you swipe
+        Saathi away. It hides while your phone is locked. Tap to reopen Saathi
+        and speak. Hold for Read aloud, Stop or Hide.
       </Label>
       <Button
         label="Manage app permissions"

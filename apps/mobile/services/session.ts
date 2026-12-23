@@ -2,7 +2,13 @@ import type { Exchange } from "./ai";
 import { create } from "zustand";
 import { Runs, type Language, type Plan } from "./policy";
 import type { Contact, Place } from "./native";
-type Turn = { role: string; text: string; private?: boolean };
+type Turn = {
+  role: string;
+  text: string;
+  private?: boolean;
+  /** Fixed wording or an AI answer, with no saved contact, address or reminder. */
+  shareable?: boolean;
+};
 export type Pending = {
   p: Plan;
   cloud: boolean;

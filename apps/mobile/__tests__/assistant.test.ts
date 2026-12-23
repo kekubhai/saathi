@@ -8,6 +8,8 @@ jest.mock("expo-modules-core", () => ({
     end: jest.fn(),
 
     recognize: jest.fn(),
+    record: jest.fn(),
+    play: jest.fn(async () => {}),
     state: jest.fn(),
     speak: jest.fn(async () => {}),
     launch: jest.fn(),
@@ -23,6 +25,7 @@ jest.mock("expo-secure-store", () => ({}));
 jest.mock("../services/native", () => ({
   ...jest.requireActual("../services/native"),
   api: jest.fn(),
+  canUseCloud: true,
 }));
 const launch = jest.mocked(native.launch);
 const state = useAssistant.getState;
@@ -230,12 +233,10 @@ test("voice uses Android recognition, sends only text and reads the AI answer lo
   expect(state().pending).toBeUndefined();
 });
 test("AI actions still require explicit consent", async () => {
-  jest
-    .mocked(api)
-    .mockResolvedValueOnce({
-      mock: false,
-      plan: local("open youtube", "en-IN"),
-    });
+  jest.mocked(api).mockResolvedValueOnce({
+    mock: false,
+    plan: local("open youtube", "en-IN"),
+  });
   await submit("I would like to watch videos");
   expect(launch).not.toHaveBeenCalled();
   expect(state().pending?.step).toBe("confirm");
@@ -316,4 +317,119 @@ test("speaks before final response, never repeats it, retains only recent AI exc
   ]);
   stop(true);
   expect(state().context).toEqual([]);
+});
+
+describe("opt-in Sarvam voice", () => {
+  const on = (more = {}) =>
+    useMemory.setState({ prefs: { cloud: "on", sarvam: "ritu", ...more } });
+  const heard = (transcript: string, language = "bn-IN", mock = false) =>
+    jest.mocked(api).mockImplementation(async (path) => {
+      if (path.startsWith("speech/transcribe"))
+        return { transcript, language, mock };
+      if (path === "speech/synthesize") return { audio: "clip" };
+      return { plan: { ...answer, language: "bn-IN" }, mock: false };
+    });
+  const paths = () => jest.mocked(api).mock.calls.map((c) => c[0]);
+  const settle = () => new Promise((r) => setTimeout(r));
+  beforeEach(() => {
+    jest.mocked(api).mockReset();
+    jest.spyOn(PermissionsAndroid, "request").mockResolvedValue("granted");
+    jest.mocked(native.record).mockResolvedValue(btoa("RIFF\xff"));
+  });
+
+  test("records, sends WAV bytes, follows the spoken language and replies in the chosen voice", async () => {
+    on();
+    heard("ইউটিউব খোলো।");
+    await mic();
+    await settle();
+    expect(native.recognize).not.toHaveBeenCalled();
+    expect(jest.mocked(api).mock.calls[0]?.[3]).toEqual(
+      Uint8Array.from([82, 73, 70, 70, 255]),
+    );
+    expect(launch).toHaveBeenCalledWith("open_app", "youtube", "", 0);
+    expect(jest.mocked(api).mock.calls[1]?.[3]).toEqual({
+      text: "YouTube খুলছি।",
+      language: "bn-IN",
+      speaker: "ritu",
+      pace: 1,
+    });
+    expect(native.play).toHaveBeenCalledWith("clip");
+    expect(native.speak).not.toHaveBeenCalled();
+  });
+  test("names the chosen language so Bengali is not heard as Hindi", async () => {
+    on({ language: "bn-IN" });
+    heard("ইউটিউব খোলো।");
+    await mic();
+    expect(paths()[0]).toBe("speech/transcribe?language=bn-IN");
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+  test("works with AI answers off", async () => {
+    on({ cloud: "off" });
+    heard("Open YouTube", "en-IN");
+    await mic();
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+  test("contact details are only read by the phone", async () => {
+    on();
+    heard("");
+    await submit("Mummy ko call lagao");
+    await settle();
+    expect(last()).toMatch(/9999999999/);
+    expect(api).not.toHaveBeenCalled();
+    expect(native.speak).toHaveBeenCalled();
+  });
+  test("a failed Sarvam voice falls back to the phone voice once", async () => {
+    on();
+    jest.mocked(api).mockRejectedValue(Error("down"));
+    await submit("Open YouTube");
+    await settle();
+    expect(native.speak).toHaveBeenCalledTimes(1);
+    expect(state().notice).toMatch(/Using phone voice/);
+  });
+  test("streamed sentences play in order", async () => {
+    on();
+    jest
+      .mocked(api)
+      .mockImplementation(async (path, _v, _s, body, sentence) => {
+        if (path === "speech/synthesize")
+          return { audio: (body as { text: string }).text };
+        sentence!("One.");
+        sentence!(" Two.");
+        return { plan: { ...answer, detail: "One. Two." }, mock: false };
+      });
+    await submit("Count for me");
+    expect(jest.mocked(native.play).mock.calls.flat()).toEqual([
+      "One.",
+      "Two.",
+    ]);
+  });
+  test("a demo transcript is never acted on", async () => {
+    on();
+    heard("Open YouTube", "en-IN", true);
+    await mic();
+    expect(launch).not.toHaveBeenCalled();
+    expect(last()).toMatch(/Check provider/);
+  });
+  test("stopping while recording uploads nothing", async () => {
+    on();
+    let finish!: (v: string) => void;
+    jest
+      .mocked(native.record)
+      .mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const task = mic();
+    await settle();
+    expect(state().phase).toBe("Listening");
+    stop();
+    finish(btoa("RIFF"));
+    await task;
+    expect(paths()).toEqual([]);
+    expect(state().phase).toBe("Idle");
+  });
+  test("network failure while transcribing is explained", async () => {
+    on();
+    jest.mocked(api).mockRejectedValue(Error("Network request failed"));
+    await mic();
+    expect(last()).toMatch(/internet/);
+    expect(state().phase).toBe("Error");
+  });
 });

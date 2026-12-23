@@ -12,12 +12,14 @@ The worker uses the [Vercel AI SDK](https://ai-sdk.dev/docs) to select a model. 
 
 - POST `/api/v1/assistant/stream` accepts the same request as `/assistant/interpret` with optional history. It emits newline-delimited JSON. Each optional `{"sentence":"..."}` contains only newly completed text, preserving the leading space between sentences. Exactly one final record carries plan, mock flag and usage. A partial reply can be heard before a later failure. An interrupted or mismatched stream never commits a plan.
 - The Expo fetch reader splits at newline bytes before decoding UTF-8. Sentence delivery starts speech without delaying the network reader. The native speech promise resolves at utterance completion so later sentences wait. Stop aborts the fetch and playback, discards queued sentences and invalidates late results. The request context kills the server worker on disconnect or deadline. Upstream billing may still occur.
-- POST `/api/v1/assistant/interpret`, `chat` and `clarify` retain the single-plan response. The legacy GET WebSocket route still sends thinking and a complete plan. The optional Sarvam speech routes remain available for older clients and are independent of Android's voice pipeline.
-- `/health` and `/ready` are public. `/api/v1/config` reports mode and provider name. Live access requires a provider request.
+- POST `/api/v1/assistant/interpret`, `chat` and `clarify` retain the single-plan response. The legacy GET WebSocket route still sends thinking and a complete plan. POST `/api/v1/speech/transcribe` takes one WAV turn and an optional `language` query, and `/speech/synthesize` returns a WAV. Both serve the optional Sarvam voice and answer 503 without a key and rates.
+- `/health` and `/ready` are public. `/api/v1/config` reports mode, provider name (empty when no AI key is set) and whether Sarvam is configured. Live access requires a provider request.
 
 ## Phase 2 — Native speech
 
 Android's SpeechRecognizer supplies partial words, microphone levels and final text. On-device recognition is preferred. The user must explicitly allow the system recognizer when an offline language pack is unavailable. The recognizer has silence and hard deadlines and cancels when the activity goes into the background. Android TextToSpeech selects an offline voice, preferring the requested locale. If voice data is missing the text remains visible. Hindi and Hinglish share hi-IN. The other locales are en-IN and bn-IN.
+
+Sarvam is an opt-in alternative (`apps/mobile/services/sarvam.ts`). Recorder.kt captures one turn in memory and ends on silence. The app names the chosen language for Hindi and Bengali because short Bengali phrases can be detected as Hindi. The transcript then follows the same path as Android's. Only text marked shareable uses the Sarvam voice. Streamed sentences fetch their audio early and play in order. A failed clip falls back to the phone voice.
 
 ## Phase 3 — Notch
 

@@ -70,7 +70,7 @@ func setup() *api {
 		if err != nil {
 			if development && os.Getenv("ENABLE_MOCK_PROVIDERS") == "auto" && errors.Is(err, p.NoKey) {
 				a.mock = true
-			} else {
+			} else if !errors.Is(err, p.NoKey) && !errors.Is(err, p.Missing) {
 				panic(err)
 			}
 		}
@@ -104,6 +104,12 @@ func setup() *api {
 		}
 		a.stt = client("sarvam", "SARVAM_STT")
 		a.tts = client("sarvam", "SARVAM_TTS")
+		if sdk.Provider == "" {
+			// Speech, health and quotas still work. AI requests answer 503.
+			slog.Warn("AI answers are off, set a provider key and model")
+			a.brain = p.Unset{}
+			return a
+		}
 		if _, err := exec.LookPath("node"); err != nil {
 			panic("install Node 22+ for the AI SDK")
 		}
@@ -172,6 +178,11 @@ func (a *api) reserve(ctx context.Context, cost, seconds, chars int) bool {
 	a.count++
 	a.cost += cost
 	return true
+}
+
+// Sarvam is optional. It needs a key and a positive rate so the budget applies.
+func (a *api) speech(rate string) bool {
+	return a.mock || os.Getenv("SARVAM_API_KEY") != "" && num(rate, 0) > 0
 }
 func (a *api) account() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(a.token))) }
 func (a *api) interpret(ctx context.Context, r p.Request) (obj, error) {
@@ -302,10 +313,13 @@ func (a *api) singleAccount() http.Handler {
 		for _, path := range []string{"/providers/status", "/config"} {
 			r.Get(path, func(w http.ResponseWriter, r *http.Request) {
 				provider := "mock"
-				if sdk, ok := a.brain.(p.SDK); ok {
-					provider = sdk.Provider
+				switch brain := a.brain.(type) {
+				case p.SDK:
+					provider = brain.Provider
+				case p.Unset:
+					provider = ""
 				}
-				send(w, 200, obj{"mock": a.mock, "reasoning": provider, "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
+				send(w, 200, obj{"mock": a.mock, "reasoning": provider, "speech": a.speech("STT_PER_SECOND") && a.speech("TTS_PER_CHARACTER"), "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
 			})
 		}
 		for _, path := range []string{"interpret", "chat", "clarify"} {
@@ -368,9 +382,18 @@ func (a *api) singleAccount() http.Handler {
 			c.Close(websocket.StatusNormalClosure, "done")
 		})
 		r.Post("/speech/transcribe", func(w http.ResponseWriter, r *http.Request) {
-			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("STT_PER_SECOND", 0) == 0) {
-				fail(w, 503, "legacy_speech_disabled")
+			if !a.speech("STT_PER_SECOND") {
+				fail(w, 503, "speech_not_configured")
 				return
+			}
+			// Short Bengali phrases are often detected as Hindi, so clients name the language.
+			spoken := "unknown"
+			if v := r.URL.Query().Get("language"); v != "" {
+				if !language(v) {
+					fail(w, 400, "invalid_language")
+					return
+				}
+				spoken = v
 			}
 			b, e := io.ReadAll(r.Body)
 			if e != nil || !audio(b) {
@@ -383,12 +406,12 @@ func (a *api) singleAccount() http.Handler {
 				fail(w, 429, "quota_or_storage_unavailable")
 				return
 			}
-			v, e := a.stt.Transcribe(r.Context(), b)
+			v, e := a.stt.Transcribe(r.Context(), b, spoken)
 			result(w, obj{"transcript": v.Text, "language": v.Language, "mock": a.mock, "estimated_micro_inr": cost}, e)
 		})
 		r.Post("/speech/synthesize", func(w http.ResponseWriter, r *http.Request) {
-			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("TTS_PER_CHARACTER", 0) == 0) {
-				fail(w, 503, "legacy_speech_disabled")
+			if !a.speech("TTS_PER_CHARACTER") {
+				fail(w, 503, "speech_not_configured")
 				return
 			}
 			var v p.Voice

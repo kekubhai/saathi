@@ -18,6 +18,7 @@ class SaathiModule : Module() {
 
     private val speech by lazy { Speech(context) }
     private val offline by lazy { Listener { sendEvent("voice", it) } }
+    private val recorder by lazy { Recorder { sendEvent("voice", it) } }
     private var picker: Promise? = null
     private val prefs
         get() = context.getSharedPreferences("bubble", 0)
@@ -33,11 +34,13 @@ class SaathiModule : Module() {
         OnActivityEntersBackground {
             AssistService.foreground(false)
             offline.cancel()
+            recorder.cancel()
         }
         OnActivityDestroys {
             // The React runtime can survive the last Activity and deliver late events.
             AssistService.taskClosed()
             offline.cancel()
+            recorder.cancel()
             speech.stop()
             sendEvent("command", mapOf("action" to "stop"))
         }
@@ -45,6 +48,7 @@ class SaathiModule : Module() {
             AssistService.event = null
             AssistService.taskClosed()
             offline.cancel()
+            recorder.cancel()
             speech.close()
         }
         Function("takeTap") {
@@ -52,10 +56,12 @@ class SaathiModule : Module() {
         }
         Function("end") {
             offline.end()
+            recorder.end()
         }
         Function("stop") {
             speech.stop()
             offline.cancel()
+            recorder.cancel()
             AssistService.current?.onInterrupt()
         }
         AsyncFunction("recognize") { lang: String, online: Boolean, promise: Promise ->
@@ -63,6 +69,21 @@ class SaathiModule : Module() {
                 offline.start(context, lang, online) { code, text ->
                     if (text != null) promise.resolve(text)
                     else promise.reject(code, "Speech: $code", null)
+                }
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("record") { promise: Promise ->
+                check(activity.hasWindowFocus())
+                recorder.start { code, audio ->
+                    if (audio != null) promise.resolve(audio)
+                    else promise.reject(code, "Recording: $code", null)
+                }
+            }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("play") { audio: String, promise: Promise ->
+                speech.play(audio) { ok ->
+                    if (ok) promise.resolve(null)
+                    else promise.reject("VOICE", "Could not play this voice.", null)
                 }
             }
             .runOnQueue(Queues.MAIN)

@@ -19,8 +19,10 @@ import {
   policy,
   reminderID,
   unsafe,
+  type Language,
 } from "./policy";
 import { SentenceQueue } from "./stream";
+import { sarvam, synthesize, transcribe } from "./sarvam";
 import {
   useAssistant,
   set,
@@ -45,9 +47,17 @@ export function words(en: string, hi: string, bn: string) {
   return lang() === "bn-IN" ? bn : lang() === "hi-IN" ? hi : en;
 }
 const rate = () => Number(prefs().rate ?? 1);
-function turn(role: string, text: string, privateData = false) {
+function turn(
+  role: string,
+  text: string,
+  privateData = false,
+  shareable = false,
+) {
   set((s) => ({
-    turns: [...s.turns.slice(-15), { role, text, private: privateData }],
+    turns: [
+      ...s.turns.slice(-15),
+      { role, text, private: privateData, shareable },
+    ],
   }));
   if (!privateData && prefs().history === "on" && !unsafe.test(text))
     void db("message", { id: role, value: text, language: lang() }).catch(() =>
@@ -62,12 +72,38 @@ export function stop(clear = false) {
 function check(signal: AbortSignal) {
   if (signal.aborted) throw Error("cancelled");
 }
-export async function playback(text: string, signal = runs.start()) {
+type Clip = Promise<string | undefined> | undefined;
+function clip(text: string, signal: AbortSignal): Clip {
+  if (!sarvam()) return;
+  return synthesize(text, lang(), rate(), signal).catch(() => {
+    if (!signal.aborted)
+      set({ notice: "Sarvam voice unavailable · Using phone voice" });
+    return undefined;
+  });
+}
+async function utter(text: string, signal: AbortSignal, ready?: Clip) {
+  const audio = ready && (await ready);
+  if (signal.aborted) return;
+  if (audio)
+    try {
+      await native.play(audio);
+      return;
+    } catch {
+      if (signal.aborted) return;
+    }
+  await native.speak(text, lang(), rate());
+}
+/** Only shareable text may use the Sarvam voice. Everything else stays on the phone. */
+export async function playback(
+  text: string,
+  signal = runs.start(),
+  shareable = false,
+) {
   if (signal.aborted) return;
   native.stop();
   set({ speaking: true });
   try {
-    await native.speak(text, lang(), rate());
+    await utter(text, signal, shareable ? clip(text, signal) : undefined);
   } finally {
     if (!signal.aborted) {
       set({ speaking: false });
@@ -80,12 +116,13 @@ function reply(
   pending?: Pending,
   privateData = true,
   error = false,
+  shareable = !privateData,
 ) {
   check(signal);
-  turn("assistant", text, privateData);
+  turn("assistant", text, privateData, shareable);
   set({ pending });
   phase(error ? "Error" : pending ? "Confirm" : "Completed");
-  void playback(text, signal).catch(() => {
+  void playback(text, signal, shareable).catch(() => {
     if (!signal.aborted)
       set({ notice: "Install an offline voice in Android settings." });
   });
@@ -141,6 +178,16 @@ export async function mic() {
     quiet();
     set({ offer: undefined, notice: undefined });
     phase("Listening");
+    if (sarvam()) {
+      const recording = await transcribe(lang(), s);
+      quiet();
+      phase("Thinking");
+      const { text, language } = await recording.send();
+      check(s);
+      quiet(text);
+      await submit(text, undefined, undefined, language);
+      return;
+    }
     // Android returns the final transcript. Partial words stay in the UI.
     const text = await native.recognize(lang(), prefs().online === "on");
     check(s);
@@ -157,13 +204,23 @@ export async function mic() {
     }
     if (listening) {
       const offer = code === "OFFLINE" && prefs().online !== "on";
-      reply(s, trouble(code), undefined, true, true);
+      reply(s, trouble(code), undefined, true, true, code !== "NETWORK");
       set({ offer });
       return;
     }
-    reply(s, offline(), undefined, true, true);
+    const message = e instanceof Error ? e.message : "";
+    reply(
+      s,
+      setupProblem.test(message)
+        ? message
+        : trouble(message === "Unclear" ? undefined : "NETWORK"),
+      undefined,
+      true,
+      true,
+    );
   }
 }
+const setupProblem = /^(Check provider|Check access|Daily limit)/;
 function trouble(code?: string) {
   if (code === "OFFLINE")
     return words(
@@ -209,6 +266,7 @@ export async function submit(
   input: string,
   selected?: Place,
   picked?: Contact,
+  detected?: Language,
 ) {
   const text = input.trim();
   if (!text) return;
@@ -217,13 +275,17 @@ export async function submit(
   native.stop();
   set({
     pending: undefined,
-    spokenLanguage: previous ? lang() : undefined,
+    spokenLanguage: detected ?? (previous ? lang() : undefined),
     speaking: false,
     partial: "",
     notice: undefined,
   });
-  const say = (t: string, next?: Pending, personal = true) =>
-    reply(s, t, next, personal);
+  const say = (
+    t: string,
+    next?: Pending,
+    personal = true,
+    shareable = !personal,
+  ) => reply(s, t, next, personal, false, shareable);
   phase("Thinking");
   try {
     if (unsafe.test(text)) {
@@ -276,17 +338,22 @@ export async function submit(
             "यह मैं अभी नहीं कर सकता। कहें “व्हाट्सएप खोलो”।",
             "এটা এখনও পারি না। বলুন “ইউটিউব খোলো”।",
           ),
+          undefined,
+          true,
+          true,
         );
         return;
       }
       let spoken = "";
       const history = useAssistant.getState().context;
+      // Fetch each voice clip as its sentence arrives, so they play without gaps.
+      const clips: Clip[] = [];
       const queue = new SentenceQueue(
         s,
         async (sentence) => {
           set({ speaking: true });
           try {
-            await native.speak(sentence, lang(), rate());
+            await utter(sentence, s, clips.shift());
           } finally {
             if (!s.aborted) set({ speaking: false });
           }
@@ -313,6 +380,7 @@ export async function submit(
           check(s);
           spoken += sentence;
           set({ partial: spoken });
+          clips.push(clip(sentence.trim(), s));
           queue.push(sentence);
         },
       );
@@ -324,7 +392,7 @@ export async function submit(
           ),
         });
         if (spoken) {
-          turn("assistant", plan.detail, true);
+          turn("assistant", plan.detail, true, true);
           set({ partial: "", spokenLanguage: plan.language });
           phase("Completed");
           await queue.drain();
@@ -345,7 +413,7 @@ export async function submit(
     }
     if (p.tool === "answer") {
       set({ spokenLanguage: p.language });
-      say(p.detail);
+      say(p.detail, undefined, true, pending.cloud);
       return;
     }
     if (["cancel_task", "stop_assistant"].includes(p.tool)) {
@@ -372,6 +440,8 @@ export async function submit(
           "কোথায় যেতে চান?",
         ),
         { ...pending, step: "destination" },
+        true,
+        true,
       );
       return;
     }
@@ -615,8 +685,7 @@ export async function submit(
     set({ partial: "", speaking: false });
     reply(
       recovery,
-      e instanceof Error &&
-        /^(Check provider|Check access|Daily limit)/.test(e.message)
+      e instanceof Error && setupProblem.test(e.message)
         ? e.message
         : useAssistant.getState().phase === "Thinking"
           ? offline()
