@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { interpret, languageModel } from "./plan.mjs";
+import { interpret, languageModel, streamReply } from "./plan.mjs";
 
 const input = {
   text: "Why is the sky blue?",
@@ -24,6 +24,7 @@ test("construct provider models without sending the key to a fallback", () => {
     "anthropic",
     "gateway",
     "openrouter",
+    "sarvam",
     "compatible",
   ]) {
     const model = languageModel({
@@ -58,4 +59,80 @@ test("SDK structured generation includes schema, transcript and token usage", as
     });
   });
   assert.deepEqual(await interpret(config, input), { plan, tokens: 12 });
+});
+
+const stream = async (t, deltas, finish = "stop") => {
+  const chunk = (delta, finish_reason = null) =>
+    "data: " +
+    JSON.stringify({
+      id: "1",
+      created: 1,
+      model: "m",
+      choices: [{ index: 0, delta, finish_reason }],
+    }) +
+    "\n\n";
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(
+        deltas.map((d) => chunk(d)).join("") +
+          chunk({}, finish) +
+          "data: [DONE]\n\n",
+        { headers: { "Content-Type": "text/event-stream" } },
+      ),
+  );
+  const spoken = [];
+  const { plan } = await streamReply(
+    { ...config, provider: "sarvam", baseURL: "https://example.invalid/v2" },
+    { ...input, language: "hi-IN" },
+    (s) => spoken.push(s),
+  );
+  return { plan, spoken: spoken.join("") };
+};
+const action = {
+  tool_calls: [
+    {
+      index: 0,
+      id: "p",
+      type: "function",
+      function: {
+        name: "propose",
+        arguments: JSON.stringify({
+          ...plan,
+          tool: "open_app",
+          target: "maps",
+        }),
+      },
+    },
+  ],
+};
+
+test("a long Hindi answer ends at a full sentence within the server limits", async (t) => {
+  const sentence = "दिल्ली भारत की राजधानी है और यहाँ लाल किला है। ";
+  const { plan, spoken } = await stream(
+    t,
+    Array(12).fill({ content: sentence }),
+  );
+  assert.equal(plan.tool, "answer");
+  assert.equal(plan.detail, spoken);
+  assert.ok(spoken.endsWith("।"));
+  assert.ok(Buffer.byteLength(spoken) <= 900 && spoken.length > 150);
+});
+
+test("an action after speech is dropped, never proposed", async (t) => {
+  const { plan, spoken } = await stream(
+    t,
+    [{ content: "Here is an answer." }, action],
+    "tool_calls",
+  );
+  assert.equal(plan.tool, "answer");
+  assert.equal(plan.target, "");
+  assert.equal(spoken, "Here is an answer.");
+});
+
+test("an action on its own is proposed", async (t) => {
+  const { plan, spoken } = await stream(t, [action], "tool_calls");
+  assert.equal(plan.target, "maps");
+  assert.equal(spoken, "");
 });

@@ -38,6 +38,9 @@ With the new example, set **one** key and run `go run ./cmd/server`. The default
 | openrouter | OPENROUTER_API_KEY | openai/gpt-4.1-mini |
 | gateway | AI_GATEWAY_API_KEY | openai/gpt-4.1-mini |
 | compatible | AI_API_KEY | Required along with AI_BASE_URL |
+| sarvam | SARVAM_API_KEY, shared with the Sarvam voice | sarvam-105b-conversations |
+
+Sarvam is only used when `AI_PROVIDER=sarvam` is set, because its key may be present just for speech. It calls [Sarvam Token Factory](https://docs.sarvam.ai/api/token-factory), which also hosts other open models. Set `AI_MODEL` to use one.
 
 For OpenAI-compatible services, use the provider's API root, omitting `/chat/completions`. For example, a local model server accepting a bearer token could use the following settings with its own model ID.
 
