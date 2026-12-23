@@ -108,3 +108,15 @@ TypeScript, 43 mobile tests and six Kotlin tests passed, including four new life
 The local Go API selected OpenAI with mocks disabled. A short test question reached `gpt-4.1-mini` through the Vercel AI SDK. The stream returned HTTP 200, one correct sentence and matching final text. The test server stopped after the check. Other providers and the Android voice path still need live testing.
 
 The worker now honors server proxy settings on managed networks. A regression test checks that unrelated credentials stay out of its environment. Go tests, go vet and both SDK tests passed.
+
+## Sarvam voice restored and server moved to a container · 23 December
+
+Sarvam is back as an opt-in voice in Settings, off by default. See [privacy](docs/privacy.md) for what it sends. The server now starts without an AI key instead of crashing.
+
+The API runs on Vercel (project saathi-api, Mumbai) at https://saathi-api-two.vercel.app from apps/api/Dockerfile, which includes Node for the AI worker. PORT is 8080. The database is a free Neon PostgreSQL in Singapore. Settings and secrets live in the Vercel project, production only. The daily cap is 100 requests and 50 rupees of estimated use per token.
+
+Checks run: 52 Jest tests, TypeScript, Go tests and vet, two SDK tests, and 10 Kotlin tests including a full compile of the native module. On the live server: health, database, sign-in, and Hindi and Bengali speech in both directions with generated audio. A temporary deployment with a dummy provider confirmed that the AI worker starts in the container.
+
+**Not tested:** real AI answers on this server (no AI key is set), a full APK build, and any phone, emulator or real microphone.
+
+Deploy from apps/api with `npx vercel@latest deploy --prod`. For the APK set EXPO_PUBLIC_API_URL to the address above and clear Metro's cache before the release build. Then save the access token in the app's settings.

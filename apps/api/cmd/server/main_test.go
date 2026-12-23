@@ -104,6 +104,9 @@ func TestSpeech(t *testing.T) {
 	if call(h, "/api/v1/speech/transcribe", string(b)).Code != 200 {
 		t.Fatal("wav")
 	}
+	if call(h, "/api/v1/speech/transcribe?language=bn-IN", string(b)).Code != 200 || call(h, "/api/v1/speech/transcribe?language=xx", string(b)).Code != 400 {
+		t.Fatal("language hint")
+	}
 	for _, bad := range [][]byte{b[:42], b[:80], append(b, bytes.Repeat([]byte{0}, 960044)...)} {
 		if call(h, "/api/v1/speech/transcribe", string(bad)).Code != 400 {
 			t.Fatal("accepted bad wav")
@@ -241,5 +244,38 @@ func TestStreamingAI(t *testing.T) {
 		if command == "video request" && final.Plan.Target != "youtube" {
 			t.Fatal(final)
 		}
+	}
+}
+
+// A missing AI key must not take speech, health or quotas down with it.
+func TestStartsWithoutAIKey(t *testing.T) {
+	testAPI(t)
+	for _, k := range []string{"OPENAI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "AI_GATEWAY_API_KEY", "OPENROUTER_API_KEY", "AI_API_KEY", "AI_PROVIDER", "AI_BASE_URL", "SARVAM_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	for k, v := range map[string]string{"APP_ENV": "production", "ENABLE_MOCK_PROVIDERS": "false", "API_TOKEN": strings.Repeat("a", 32), "DATABASE_URL": "postgres://u:p@127.0.0.1:1/x", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "STT_PER_SECOND": "1", "TTS_PER_CHARACTER": "1"} {
+		t.Setenv(k, v)
+	}
+	for _, kind := range []string{"", "gemini"} {
+		t.Setenv("DEFAULT_REASONING_PROVIDER", kind)
+		a := setup()
+		a.db.Close()
+		a.db = nil
+		a.token = ""
+		h := a.routes()
+		if w := call(h, "/api/v1/assistant/stream", input); w.Code != 503 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if w := call(h, "/api/v1/speech/synthesize", `{"text":"Hello","language":"hi-IN","speaker":"ritu","pace":1}`); w.Code != 503 {
+			t.Fatal(w.Code)
+		}
+		if w := call(h, "/api/v1/config", ""); !strings.Contains(w.Body.String(), `"reasoning":"","speech":false`) {
+			t.Fatal(w.Body.String())
+		}
+		t.Setenv("SARVAM_API_KEY", "fixture")
+		if w := call(h, "/api/v1/config", ""); !strings.Contains(w.Body.String(), `"speech":true`) {
+			t.Fatal(w.Body.String())
+		}
+		t.Setenv("SARVAM_API_KEY", "")
 	}
 }

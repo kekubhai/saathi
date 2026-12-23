@@ -1,16 +1,21 @@
 package dev.saathi.core
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import java.util.Locale
 
-/** Android-only output. Never fall back to a network voice for private replies. */
+/** Speaks with an offline Android voice. play() is only for audio the user opted in to. */
 class Speech(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
+    private var player: AudioTrack? = null
     private var ready = false
     private var generation = 0L
     private var queued: (() -> Unit)? = null
@@ -34,6 +39,8 @@ class Speech(private val context: Context) {
         queued = null
         val done = completion
         completion = null
+        player?.release()
+        player = null
         done?.invoke(ok)
     }
 
@@ -56,6 +63,48 @@ class Speech(private val context: Context) {
         engine?.shutdown()
         engine = null
         ready = false
+    }
+
+    /** Resolves when playback ends or is stopped, like speak(). Call on the main thread. */
+    fun play(encoded: String, done: (Boolean) -> Unit) {
+        stop()
+        completion = done
+        try {
+            val clip = Clip(Base64.decode(encoded, Base64.DEFAULT))
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(clip.rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(clip.size)
+                .build()
+            player = track
+            check(track.write(clip.bytes, clip.start, clip.size) == clip.size)
+            val id = generation.toString()
+            check(track.setNotificationMarkerPosition(clip.frames) == AudioTrack.SUCCESS)
+            track.setPlaybackPositionUpdateListener(
+                object : AudioTrack.OnPlaybackPositionUpdateListener {
+                    override fun onMarkerReached(track: AudioTrack) = finish(id, true)
+                    override fun onPeriodicNotification(track: AudioTrack) {}
+                },
+                main,
+            )
+            // Some devices never report the final frame.
+            main.postDelayed({ finish(id, true) }, clip.frames * 1000L / clip.rate + 1500)
+            track.play()
+        } catch (_: Exception) {
+            complete(false)
+        }
     }
 
     fun speak(text: String, lang: String, rate: Float, done: (Boolean) -> Unit = {}) {

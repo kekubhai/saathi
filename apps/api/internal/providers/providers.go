@@ -50,7 +50,8 @@ type Streamer interface {
 	Stream(context.Context, Request, func(string) error) (Plan, int, error)
 }
 type STT interface {
-	Transcribe(context.Context, []byte) (Transcript, error)
+	// language is a locale such as bn-IN, or "unknown" to detect it.
+	Transcribe(ctx context.Context, wav []byte, language string) (Transcript, error)
 }
 type TTS interface {
 	Synthesize(context.Context, Voice) ([]byte, error)
@@ -60,6 +61,14 @@ type Client struct {
 	Key, Model string
 }
 type Mock struct{}
+
+// Unset stands in when no AI provider is configured.
+type Unset struct{}
+
+func (Unset) Interpret(context.Context, Request) (Plan, int, error) {
+	return Plan{}, 0, Missing
+}
+
 type object = map[string]any
 
 var Invalid = errors.New("invalid provider output")
@@ -101,7 +110,7 @@ func (Mock) Interpret(ctx context.Context, r Request) (Plan, int, error) {
 	}
 	return p, 0, ctx.Err()
 }
-func (Mock) Transcribe(ctx context.Context, b []byte) (Transcript, error) {
+func (Mock) Transcribe(ctx context.Context, b []byte, language string) (Transcript, error) {
 	return Transcript{"Open YouTube", "en-IN"}, ctx.Err()
 }
 func (Mock) Synthesize(ctx context.Context, v Voice) ([]byte, error) {
@@ -139,7 +148,7 @@ func (c Client) post(ctx context.Context, url, kind string, data []byte, out any
 		return json.NewDecoder(io.LimitReader(res.Body, 5<<20)).Decode(out)
 	}
 }
-func (c Client) Transcribe(ctx context.Context, b []byte) (Transcript, error) {
+func (c Client) Transcribe(ctx context.Context, b []byte, language string) (Transcript, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	f, e := w.CreateFormFile("file", "voice.wav")
@@ -148,7 +157,7 @@ func (c Client) Transcribe(ctx context.Context, b []byte) (Transcript, error) {
 	}
 	f.Write(b)
 	w.WriteField("model", c.Model)
-	w.WriteField("language_code", "unknown")
+	w.WriteField("language_code", language)
 	w.WriteField("mode", "transcribe")
 	w.Close()
 	var t Transcript
