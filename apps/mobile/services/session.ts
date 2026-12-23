@@ -7,6 +7,7 @@ export type Pending = {
   p: Plan;
   cloud: boolean;
   contact?: Contact;
+  candidates?: Contact[];
   places?: Place[];
   place?: Place;
   step:
@@ -31,6 +32,7 @@ type State = {
   phase: SessionPhase;
   partial: string;
   context: Exchange[];
+  task?: string;
   speaking?: boolean;
   spokenLanguage?: Language;
   turns: Turn[];
@@ -68,6 +70,7 @@ export function resetSession(clear: boolean) {
     pending: undefined,
     spokenLanguage: undefined,
     context: [],
+    task: undefined,
     ...(clear ? { turns: [], notice: undefined } : {}),
   });
 }

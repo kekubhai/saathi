@@ -2,14 +2,15 @@ package providers
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -112,28 +113,113 @@ func (c SDK) Stream(ctx context.Context, input Request, emit func(string) error)
 	case <-ctx.Done():
 		return Plan{}, 0, ctx.Err()
 	}
-	data, err := json.Marshal(map[string]any{"input": input, "config": c, "stream": emit != nil && !c.NoStream})
+	w, err := startWorker(ctx)
 	if err != nil {
-		return Plan{}, 0, Invalid
+		return Plan{}, 0, err
 	}
+	defer w.close()
+	return w.request(ctx, c, input, emit)
+}
+
+// Permit one extra process to stay warm for the duration of a live voice
+// session. Other phones can still use the bounded one-shot worker pool.
+var warmSlot = make(chan struct{}, 1)
+
+type LivePlanner struct {
+	sdk    SDK
+	ctx    context.Context
+	mu     sync.Mutex
+	worker *worker
+}
+
+func (c SDK) Live(ctx context.Context) *LivePlanner {
+	select {
+	case warmSlot <- struct{}{}:
+	default:
+		return nil
+	}
+	w, err := startWorker(ctx)
+	if err != nil {
+		<-warmSlot
+		return nil
+	}
+	planner := &LivePlanner{sdk: c, ctx: ctx, worker: w}
+	context.AfterFunc(ctx, func() {
+		planner.mu.Lock()
+		defer planner.mu.Unlock()
+		if planner.worker != nil {
+			planner.worker.close()
+			planner.worker = nil
+		}
+		<-warmSlot
+	})
+	return planner
+}
+
+func (p *LivePlanner) Stream(ctx context.Context, input Request, emit func(string) error) (Plan, int, error) {
+	if !p.mu.TryLock() {
+		return p.sdk.Stream(ctx, input, emit)
+	}
+	defer p.mu.Unlock()
+	if err := p.ctx.Err(); err != nil {
+		return Plan{}, 0, err
+	}
+	if p.worker == nil {
+		w, err := startWorker(p.ctx)
+		if err != nil {
+			return Plan{}, 0, err
+		}
+		p.worker = w
+	}
+	plan, n, err := p.worker.request(ctx, p.sdk, input, emit)
+	if err != nil {
+		p.worker.close()
+		p.worker = nil
+	}
+	return plan, n, err
+}
+
+type worker struct {
+	cmd   *exec.Cmd
+	input io.WriteCloser
+	scan  *bufio.Scanner
+}
+
+func startWorker(ctx context.Context) (*worker, error) {
 	cmd := exec.CommandContext(ctx, "node", "ai/worker.mjs")
 	cmd.Env = workerEnv()
-	cmd.Stdin = bytes.NewReader(data)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
 	reader, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	scan := bufio.NewScanner(reader)
+	scan.Buffer(make([]byte, 1024), 8192)
+	return &worker{cmd, in, scan}, nil
+}
+
+func (w *worker) close() {
+	_ = w.input.Close()
+	_ = w.cmd.Process.Kill()
+	_ = w.cmd.Wait()
+}
+
+func (w *worker) request(ctx context.Context, c SDK, input Request, emit func(string) error) (Plan, int, error) {
+	// Cancelled requests poison the pipe. Never read their output on another turn.
+	abort := context.AfterFunc(ctx, func() { _ = w.cmd.Process.Kill() })
+	defer abort()
+	err := json.NewEncoder(w.input).Encode(object{"input": input, "config": c, "stream": emit != nil && !c.NoStream})
 	if err != nil {
 		return Plan{}, 0, err
 	}
-	if err = cmd.Start(); err != nil {
-		return Plan{}, 0, err
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	}()
-	scan := bufio.NewScanner(reader)
-	scan.Buffer(make([]byte, 1024), 8192)
+	scan := w.scan
 	var plan Plan
 	var spoken string
 	var tokens int
@@ -161,15 +247,16 @@ func (c SDK) Stream(ctx context.Context, input Request, emit func(string) error)
 			return Plan{}, 0, Invalid
 		}
 		tokens = event.Tokens
+		break
 	}
 	if scan.Err() != nil {
 		return Plan{}, 0, Invalid
 	}
-	err = cmd.Wait()
+	abort()
 	if ctx.Err() != nil {
 		return Plan{}, 0, ctx.Err()
 	}
-	if err != nil || plan.Tool == "" {
+	if plan.Tool == "" {
 		return Plan{}, 0, errors.New("AI SDK request failed")
 	}
 	return plan, tokens, nil

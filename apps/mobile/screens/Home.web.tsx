@@ -10,7 +10,8 @@ import {
 } from "../components/Controls";
 import { VoiceNotch } from "../components/VoiceNotch";
 import { Stage, type Mood } from "../components/Stage";
-import { local, unsafe, type Language } from "../services/policy";
+import { previewRequest } from "../services/preview";
+import { type Language } from "../services/policy";
 import { quiet, useVoice } from "../services/voice";
 
 type Result = ArrayLike<{ transcript: string }> & { isFinal: boolean };
@@ -26,9 +27,9 @@ type Recognizer = {
 };
 type Engine = new () => Recognizer;
 const copy = {
-  "en-IN": ["What can I do for you?", "I’m listening…", "Open WhatsApp"],
-  "hi-IN": ["आज क्या करना है?", "बोलिए, मैं सुन रहा हूँ…", "व्हाट्सएप खोलो"],
-  "bn-IN": ["আজ কী করতে হবে?", "বলুন, শুনছি…", "ইউটিউব খোলো"],
+  "en-IN": ["What can I do for you?", "I’m listening…"],
+  "hi-IN": ["आज क्या करना है?", "बोलिए, मैं सुन रहा हूँ…"],
+  "bn-IN": ["আজ কী করতে হবে?", "বলুন, শুনছি…"],
 } as const;
 const order = ["en-IN", "hi-IN", "bn-IN"] as const;
 const label = { "en-IN": "English", "hi-IN": "हिन्दी", "bn-IN": "বাংলা" };
@@ -70,12 +71,14 @@ export default function BrowserHome() {
   const [text, write] = useState("");
   const heard = useVoice((s) => s.heard);
   const active = useRef<Recognizer | null>(null);
-  const [title, listening, example] = copy[lang];
+  const [title, listening] = copy[lang];
+  const request = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       const r = active.current;
       active.current = null;
       r?.abort();
+      request.current?.abort();
     },
     [],
   );
@@ -84,25 +87,25 @@ export default function BrowserHome() {
     reply(message);
     feel(next);
   }
-  function preview(command: string) {
+  async function preview(command: string) {
     type(false);
     write("");
-    if (unsafe.test(command)) {
-      quiet();
-      finish("Please leave out private details and codes.", "error");
-      return;
-    }
+    active.current = null;
     quiet(command);
-    const p = local(command, lang);
-    if (!p) return finish("Try “" + example + "”.", "error");
-    const what = [
-      p.tool.replaceAll("_", " "),
-      p.target,
-      p.at && new Date(p.at).toLocaleString(),
-    ].filter(Boolean);
-    finish("Understood: " + what.join(" · "), "done");
+    request.current?.abort();
+    const next = new AbortController();
+    request.current = next;
+    feel("thinking");
+    try {
+      const result = await previewRequest(command, lang, next.signal);
+      if (!next.signal.aborted) finish(result, "done");
+    } catch {
+      if (!next.signal.aborted)
+        finish("Check your Saathi API connection.", "error");
+    }
   }
   function reset() {
+    request.current?.abort();
     const r = active.current;
     active.current = null;
     r?.abort();
@@ -162,9 +165,9 @@ export default function BrowserHome() {
           mood={mood}
           status={
             idle
-              ? "Browser preview"
+              ? "AI preview · Requests go to your provider"
               : mood === "listening" && !heard
-                ? "“" + example + "”"
+                ? listening
                 : ""
           }
           title={
@@ -181,16 +184,6 @@ export default function BrowserHome() {
                       language(
                         order[(order.indexOf(lang) + 1) % order.length]!,
                       ),
-                  },
-                  {
-                    icon: "logo-whatsapp",
-                    label: "WhatsApp",
-                    press: () => preview("Open WhatsApp"),
-                  },
-                  {
-                    icon: "logo-youtube",
-                    label: "YouTube",
-                    press: () => preview("Open YouTube"),
                   },
                 ]
               : undefined

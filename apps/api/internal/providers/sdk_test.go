@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -109,5 +110,50 @@ func TestWorkerProxyEnvironment(t *testing.T) {
 	}
 	if vars["OPENAI_API_KEY"] != "" || vars["DATABASE_URL"] != "" {
 		t.Fatal("unexpected credential in worker environment")
+	}
+}
+
+func TestLivePlannerRecoversAfterVoiceInterruption(t *testing.T) {
+	t.Chdir("../..")
+	if _, err := os.Stat("node_modules/ai/package.json"); err != nil {
+		t.Skip("npm ci required for SDK integration")
+	}
+	session, closeSession := context.WithTimeout(context.Background(), 12*time.Second)
+	defer closeSession()
+	turn, interrupt := context.WithCancel(session)
+	defer interrupt()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "abandoned request") {
+			interrupt()
+			select {
+			case <-r.Context().Done():
+			case <-session.Done():
+				t.Error("interruption failed to abort the old provider request")
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		content, _ := json.Marshal(Plan{Tool: "answer", Detail: "New answer.", Language: "en-IN"})
+		_ = json.NewEncoder(w).Encode(object{"choices": []object{{"index": 0, "message": object{"role": "assistant", "content": string(content)}, "finish_reason": "stop"}}})
+	}))
+	defer server.Close()
+	sdk := SDK{Provider: "compatible", Model: "fixture", Key: "fixture", BaseURL: server.URL, NoStream: true}
+	planner := sdk.Live(session)
+	if planner == nil {
+		t.Fatal("no live worker")
+	}
+	if _, _, err := planner.Stream(turn, Request{Text: "abandoned request", Language: "en-IN"}, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for range 2 {
+		answer, _, err := planner.Stream(session, Request{Text: "replacement", Language: "en-IN"}, nil)
+		if err != nil || answer.Detail != "New answer." {
+			t.Fatal(answer, err)
+		}
+	}
+	closeSession()
+	if _, _, err := planner.Stream(session, Request{Text: "after session"}, nil); err == nil {
+		t.Fatal("accepted a command after shutdown")
 	}
 }

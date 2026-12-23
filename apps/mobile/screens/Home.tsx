@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
   Alert,
+  PermissionsAndroid,
+  Platform,
   AppState,
   KeyboardAvoidingView,
   Pressable,
@@ -26,17 +28,17 @@ import {
   day,
   night,
 } from "../components/Controls";
+import { Stage, Mascot, Display, type Mood } from "../components/Stage";
 import {
-  Stage,
-  Mascot,
-  Display,
-  type Chip,
-  type Mood,
-} from "../components/Stage";
+  SessionControls,
+  type Mode,
+  type LiveState,
+} from "../components/SessionControls";
 import { VoiceNotch } from "../components/VoiceNotch";
 import { useVoice } from "../services/voice";
 import {
-  canUseCloud,
+  serverAddress,
+  normalizeServer,
   config,
   db,
   native,
@@ -47,6 +49,7 @@ import {
   preferredLanguage,
   allowOnline,
   mic,
+  interruptTurn,
   notifyPermission,
   playback,
   stop,
@@ -54,6 +57,7 @@ import {
   useAssistant,
   words,
 } from "../services/assistant";
+import { contactLabel } from "../services/contacts";
 import { unsafe } from "../services/policy";
 
 const name = Constants.expoConfig?.name ?? "Saathi";
@@ -93,8 +97,12 @@ export default function Home() {
   const [alias, setAlias] = useState("");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
+  const [readContacts, setReadContacts] = useState(false);
+  const [live, setLive] = useState<LiveState>("off");
+  const [sharingMode, selectMode] = useState<Mode>("voice");
+  const startFromNotch = React.useRef<() => void>(() => void mic());
   const [bubble, setBubble] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [overlayAllowed, setOverlayAllowed] = useState(false);
   const mode = useColorScheme();
   const c =
     (p.theme ?? "auto") === "auto"
@@ -104,24 +112,23 @@ export default function Home() {
       : p.theme === "dark"
         ? night
         : day;
+  const [serverInput, setServerInput] = useState("");
+  const endpoint = serverAddress(p);
+  const canUseCloud = !!endpoint;
   const cloud = canUseCloud && p.cloud === "on";
   const server = useQuery({
-    queryKey: ["config"],
+    queryKey: ["config", endpoint],
     queryFn: config,
     enabled: cloud,
   });
   const welcome = !p.setup;
   function save(key: string, value: string) {
-    if (key === "language" || key === "cloud" || key === "online") stop(true);
-    if (connected && bubble && (key === "language" || key === "reduce")) {
-      attempt(() =>
-        native.bubble(
-          true,
-          key === "language" ? value : preferredLanguage(),
-          (key === "reduce" ? value : p.reduce) === "on",
-        ),
-      );
+    if (key === "language" || key === "cloud" || key === "online") {
+      if (native.isLive()) void native.endLive();
+      stop(true);
     }
+    if (bubble && key === "reduce")
+      attempt(() => native.setNotch(true, value === "on"));
     attempt(() => pref(key, value));
   }
   function navigate(to: Page) {
@@ -131,11 +138,13 @@ export default function Home() {
     setAlias("");
     setAddress("");
     setToken("");
+    setServerInput("");
   }
   useEffect(() => {
     function refresh() {
-      setConnected(native.connected());
-      setBubble(native.enabled());
+      setReadContacts(native.canReadContacts());
+      setOverlayAllowed(native.canOverlay());
+      setBubble(native.notchRunning());
       attempt(async () => {
         await db();
         loaded(true);
@@ -145,15 +154,14 @@ export default function Home() {
           native.takeTap()
         ) {
           navigate("Home");
-          expand(true);
-          void mic();
+          startFromNotch.current();
         }
       });
     }
     refresh();
     const a = AppState.addEventListener("change", (s) => {
       if (s !== "active") return;
-      if (useAssistant.getState().launched) stop(true);
+      if (useAssistant.getState().launched && !native.isLive()) stop(true);
       refresh();
     });
     const focus = AppState.addEventListener("focus", refresh);
@@ -162,11 +170,30 @@ export default function Home() {
         e.text === undefined ? { level: e.level ?? 0 } : { heard: e.text },
       ),
     );
+    const liveEvents = native.addListener("live", ({ action, text }) => {
+      if (action === "interrupt") interruptTurn();
+      if (action === "transcript" && native.liveListening())
+        void submit(text, undefined, undefined, true);
+      if (action === "connecting") setLive("connecting");
+      if (action === "live")
+        setLive(text === "Screen" ? "screen" : text === "App" ? "app" : "live");
+      if (action === "ended") {
+        stop(true);
+        setLive("off");
+      }
+      if (action === "speechError")
+        Alert.alert(
+          "Voice stopped",
+          text ||
+            "Check the microphone, server token and connection, then start again.",
+        );
+    });
     const b = native.addListener("command", (e) => {
       if (e.action === "stop") stop();
       else if (AppState.currentState === "active") refresh();
     });
     return () => {
+      liveEvents.remove();
       a.remove();
       focus.remove();
       b.remove();
@@ -223,6 +250,125 @@ export default function Home() {
   function remove(op: string, id: string) {
     ask("Remove this item?", id, () => db(op, { id }));
   }
+  async function changeServer(url: string) {
+    if (native.isLive()) await native.endLive();
+    stop(true);
+    await pref("cloud", "off");
+    await SecureStore.deleteItemAsync("token");
+    await pref("server", url);
+    setToken("");
+    setServerInput("");
+  }
+  function enableContacts() {
+    attempt(async () => {
+      const result = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.READ_CONTACTS,
+      );
+      setReadContacts(result === "granted");
+      if (result === "never_ask_again")
+        Alert.alert(
+          "Contacts are off",
+          "Use Manage app permissions in Settings to allow Contacts.",
+        );
+    });
+  }
+
+  function startSharing(mode: Mode) {
+    if (native.isLive()) return;
+    const disclosure =
+      mode === "screen"
+        ? "Each request can send a screenshot from ANY visible app to OpenAI via your server, including notifications and private messages. Avoid passwords, banking and private screens. Choose Entire screen in Android only if you agree."
+        : mode === "app"
+          ? "Choose a single app in Android. Return to Saathi once, then reopen that app to include its image with each request to OpenAI. Images pause outside that app."
+          : "No screen images are sent.";
+    ask(
+      mode === "screen"
+        ? "Share your entire screen with OpenAI?"
+        : mode === "app"
+          ? "Share one app with voice?"
+          : "Start continuous voice?",
+      disclosure +
+        " Your microphone streams to OpenAI via your server across app switches for up to 10 minutes. Say “stop listening” or tap Stop session in the notification.",
+      async () => {
+        const access = await SecureStore.getItemAsync("token");
+        if (!normalizeServer(endpoint) || !access || access.length < 32)
+          return Alert.alert(
+            "Connect your HTTPS server and save its private access token first.",
+          );
+        if (Number(Platform.Version) < (mode === "voice" ? 30 : 34))
+          return Alert.alert(
+            mode === "voice"
+              ? "Live voice needs Android 11 or later."
+              : "Screen sharing needs Android 14 or later.",
+          );
+        if (
+          !(await notifyPermission()) ||
+          (await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          )) !== "granted"
+        )
+          return Alert.alert(
+            "Allow notifications and microphone access to start.",
+          );
+        stop(true);
+        navigate("Home");
+        selectMode(mode);
+        setLive("connecting");
+        try {
+          await native.startLive(endpoint, access, mode);
+        } catch (e) {
+          setLive("off");
+          throw e;
+        }
+      },
+    );
+  }
+  const contactControl = readContacts ? (
+    <Label muted>
+      Contact matching is on · Names are matched on this phone.
+    </Label>
+  ) : (
+    <View style={st.stack}>
+      <Button label="Enable contact matching" press={enableContacts} />
+      <Label muted>
+        Optional. Find people by name on this phone for messages and calls.
+        Saved aliases also work without access.
+      </Label>
+    </View>
+  );
+  const liveReady =
+    cloud &&
+    !!server.data?.vision &&
+    !server.isError &&
+    Number(Platform.Version) >= 30;
+  function startConversation() {
+    if (live !== "off") return;
+    if (liveReady && !pending) startSharing(sharingMode);
+    else void mic();
+  }
+  startFromNotch.current = () => {
+    if (
+      useMemory.getState().prefs.cloud === "on" &&
+      Number(Platform.Version) >= 30 &&
+      !useAssistant.getState().pending
+    )
+      startSharing("voice");
+    else void mic();
+  };
+  const liveControls =
+    live !== "off" || (liveReady && !pending && page === "Home") ? (
+      <SessionControls
+        live={live}
+        mode={sharingMode}
+        choose={selectMode}
+        start={() => startSharing(sharingMode)}
+        end={() => attempt(() => native.endLive())}
+        contacts={readContacts}
+        allowContacts={enableContacts}
+        overlay={overlayAllowed}
+        settings={() => navigate("Settings")}
+      />
+    ) : null;
   const setup = (
     <>
       <Label bold>What should I call you?</Label>
@@ -244,33 +390,68 @@ export default function Home() {
         { "0.8": "Slower", "1": "Regular", "1.2": "Faster" },
         "1",
       )}
+      <>
+        <Label bold>Saathi server</Label>
+        <Label muted>
+          {endpoint ? "Server · " + endpoint : "No server configured."} For AI,
+          enter your trusted Saathi HTTPS address. Changing servers clears the
+          saved token and turns off AI.
+        </Label>
+        <Field
+          placeholder="https://your-saathi-server.example"
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          value={serverInput}
+          onChangeText={setServerInput}
+        />
+        <View style={st.row}>
+          <Button
+            label="Save server"
+            press={() => {
+              const url = normalizeServer(serverInput);
+              if (!url)
+                return Alert.alert(
+                  "Enter a valid HTTPS server address",
+                  "Use only the server origin, without a path, password or query.",
+                );
+              if (url !== endpoint) attempt(() => changeServer(url));
+            }}
+          />
+          {!!p.server && (
+            <Button
+              label="Forget server"
+              press={() => attempt(() => changeServer(""))}
+            />
+          )}
+        </View>
+      </>
       {canUseCloud ? (
         <>
           <Label bold>AI assistant</Label>
           <Label muted>
-            Android turns speech into text and reads replies aloud. With AI on,
-            questions and unmatched commands go to your server and AI provider
-            as text with up to two recent AI exchanges. Close clears this
-            context. Known commands stay local. Never share private codes.
+            For one-off commands Android turns speech into text. With AI on,
+            voice transcripts and typed requests go to your server and AI
+            provider as text with up to two recent AI exchanges. Close clears
+            this context. Routine requests open apps and drafts directly. Never
+            share private codes. Live sharing separately streams microphone
+            audio and sends app images with requests.
           </Label>
           {toggle("AI answers and commands", "cloud")}
         </>
       ) : (
         <Label muted>
-          This build works on your phone without a server. Tap a shortcut or
-          type a command. Voice stays on the phone when offline speech is
-          installed. Otherwise I ask before using the phone’s speech service.
+          Connect a server to use voice and typed requests. Your saved reminders
+          and settings remain available offline.
         </Label>
       )}
       {cloud && (
         <Label bold>
-          {server.data?.mock
-            ? "Demo mode · No live AI"
-            : server.data
-              ? "AI provider · " + (server.data.reasoning ?? "configured")
-              : server.isError
-                ? "AI unavailable · Check server and token"
-                : "Checking AI connection…"}
+          {server.data
+            ? "AI provider · " + (server.data.reasoning ?? "configured")
+            : server.isError
+              ? "AI unavailable · Check server and token"
+              : "Checking AI connection…"}
         </Label>
       )}
       <Label muted>
@@ -347,6 +528,8 @@ export default function Home() {
   const home = (
     <Stage
       mood={mood}
+      sessionActive={live !== "off"}
+      compact={liveReady || live !== "off"}
       conversation={
         expanded &&
         page === "Home" &&
@@ -425,66 +608,58 @@ export default function Home() {
       }
       reduce={p.reduce === "on"}
       status={
-        idle
-          ? words("Hello", "नमस्ते", "নমস্কার") + (p.name ? ", " + p.name : "")
-          : mood === "listening"
-            ? heard
+        live !== "off" && idle
+          ? live === "connecting"
+            ? "Getting ready…"
+            : "Live conversation"
+          : idle
+            ? words("Hello", "नमस्ते", "নমস্কার") + (p.name ? ", " + p.name : "")
+            : mood === "listening"
               ? words("Listening", "सुन रहा हूँ", "শুনছি")
-              : words(
-                  "Say “Open WhatsApp”",
-                  "कहें “व्हाट्सएप खोलो”",
-                  "বলুন “ইউটিউব খোলো”",
-                )
-            : mood === "thinking"
-              ? speaking
-                ? words("Speaking…", "बोल रहा हूँ", "বলছি")
-                : words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
-              : ""
+              : mood === "thinking"
+                ? speaking
+                  ? words("Speaking…", "बोल रहा हूँ", "বলছি")
+                  : words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
+                : ""
       }
       title={
-        idle
-          ? words("What can I do for you?", "आज क्या करना है?", "আজ কী করতে হবে?")
-          : mood === "listening"
-            ? heard || listenText
-            : mood === "thinking"
-              ? partial || heard || said || "…"
-              : (answer ?? "")
+        live !== "off" && idle
+          ? live === "connecting"
+            ? "Connecting…"
+            : listenText
+          : idle
+            ? words(
+                "What can I do for you?",
+                "आज क्या करना है?",
+                "আজ কী করতে হবে?",
+              )
+            : mood === "listening"
+              ? heard || listenText
+              : mood === "thinking"
+                ? partial || heard || said || "…"
+                : (answer ?? "")
       }
       said={mood === "done" || mood === "error" ? said : undefined}
-      chips={
-        idle && !panel
-          ? [
-              ["logo-whatsapp", "WhatsApp", "Open WhatsApp"],
-              ["logo-youtube", "YouTube", "Open YouTube"],
-              ["map-outline", words("Maps", "मैप", "ম্যাপ"), "Open Maps"],
-              ["car-outline", words("Ride", "गाड़ी", "গাড়ি"), "Uber kholo"],
-              [
-                "settings-outline",
-                words("Settings", "सेटिंग्स", "সেটিংস"),
-                "Open settings",
-              ],
-            ].map(([icon, label, command]) => ({
-              icon: icon as Chip["icon"],
-              label: label!,
-              press: () => void submit(command!),
-            }))
-          : undefined
-      }
       micLabel={
-        mood === "listening"
-          ? words(
-              "Listening. Tap to finish",
-              "सुन रहा हूँ। रोकने के लिए दबाएँ",
-              "শুনছি। শেষ করতে চাপুন",
-            )
-          : mood === "thinking"
-            ? words("Stop", "रोकें", "থামুন")
-            : words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন")
+        live !== "off"
+          ? "Stop session"
+          : mood === "listening"
+            ? words(
+                "Listening. Tap to finish",
+                "सुन रहा हूँ। रोकने के लिए दबाएँ",
+                "শুনছি। শেষ করতে চাপুন",
+              )
+            : mood === "thinking"
+              ? words("Stop", "रोकें", "থামুন")
+              : liveReady && !pending
+                ? "Start live session"
+                : words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন")
       }
       mic={() => {
         show(null);
-        if (mood === "thinking") stop();
-        else void mic();
+        if (live !== "off") void native.endLive();
+        else if (mood === "thinking") stop();
+        else startConversation();
       }}
       left={
         idle
@@ -516,10 +691,15 @@ export default function Home() {
       }
     >
       {notice && <Label muted>{notice}</Label>}
-      {cloud && server.data?.mock && (
-        <Label muted size={15}>
-          Demo mode · Local commands work. AI answers are off.
-        </Label>
+      {!pending && liveControls}
+      {idle && liveReady && live === "off" && (
+        <Button label="Single voice command" press={() => void mic()} />
+      )}
+      {idle && !cloud && (
+        <Button
+          label="Connect AI in settings"
+          press={() => navigate("Settings")}
+        />
       )}
       {mood === "error" && offer && (
         <View style={[st.sheet, { backgroundColor: c.paper }]}>
@@ -559,6 +739,18 @@ export default function Home() {
             press={() => void submit("Choose destination", v)}
           />
         ))}
+      {pending?.step === "contact" &&
+        pending.candidates?.map((person, i, list) => (
+          <Button
+            key={i}
+            label={i + 1 + ". " + contactLabel(person, list)}
+            press={() => {
+              if (useAssistant.getState().pending === pending)
+                void submit("Choose contact", undefined, person);
+            }}
+          />
+        ))}
+      {pending?.step === "contact" && !readContacts && contactControl}
       {pending?.step === "contact" && (
         <Button
           primary
@@ -572,6 +764,7 @@ export default function Home() {
           }
         />
       )}
+      {!!pending && liveControls}
       {panel === "language" && languageButtons}
       {panel === "type" && (
         <>
@@ -714,58 +907,65 @@ export default function Home() {
   );
   const settings = (
     <>
+      {liveControls}
       {setup}
+      <Label bold>Contacts</Label>
+      {contactControl}
       <Label bold>Appearance</Label>
       {choose(
         "theme",
         { auto: "System", light: "Light", dark: "Dark" },
         "auto",
       )}
-      <Label bold>
-        Optional accessibility · {connected ? "Connected" : "Off"}
-      </Label>
-      <Label muted>
-        The service can inspect accessible text and controls, identify the
-        current app and show a voice notch. It reads supported screens aloud
-        locally and can scroll or go back when asked. No screen content is saved
-        or shared. Disable the service in Android Accessibility at any time.
-      </Label>
-      <Button
-        label={connected ? "Manage or disable service" : "Accessibility setup"}
-        press={() =>
-          ask(
-            "Open Android Accessibility?",
-            "Allow access only if you want the voice notch, screen reading or navigation described above.",
-            () => native.launch("access", "", "", 0),
-          )
-        }
-      />
-      {connected && (
-        <Button
-          label={bubble ? "Hide voice notch" : "Show voice notch"}
-          press={() =>
-            attempt(async () => {
-              await native.bubble(
-                !bubble,
-                preferredLanguage(),
-                p.reduce === "on",
-              );
-              setBubble(!bubble);
-            })
-          }
-        />
-      )}
-      <Label muted>
-        The notch stays on your Home screen and above other apps when you
-        swipe Saathi away. It hides while your phone is locked. Tap to reopen
-        Saathi and speak. Hold for Read aloud, Stop or Hide.
-      </Label>
+      <>
+        <Label bold>Floating voice notch</Label>
+        <Label muted>
+          The optional shortcut appears above other apps while your phone is
+          unlocked. Tap it to open Saathi for live voice. It cannot read the
+          screen or control other apps. During live sharing tap it to end the
+          session. Hold to hide it.
+        </Label>
+        {!overlayAllowed && (
+          <Button
+            label="Allow display over other apps"
+            press={() =>
+              ask(
+                "Show Saathi over other apps?",
+                "Select Saathi and allow display over other apps. Then return here and tap Show voice notch. Turn this permission off in Android settings at any time.",
+                () => native.launch("overlay_settings", "", "", 0),
+              )
+            }
+          />
+        )}
+        {(overlayAllowed || bubble) && (
+          <Button
+            label={bubble ? "Hide voice notch" : "Show voice notch"}
+            press={() =>
+              attempt(async () => {
+                if (!bubble && !(await notifyPermission())) {
+                  Alert.alert(
+                    "Notifications are off",
+                    "Allow notifications to keep the notch stop control available.",
+                  );
+                  return;
+                }
+                await native.setNotch(!bubble, p.reduce === "on");
+                setBubble(!bubble);
+              })
+            }
+          />
+        )}
+      </>
       <Button
         label="Manage app permissions"
         press={() => attempt(() => native.launch("permissions", "", "", 0))}
       />
       {canUseCloud && (
         <>
+          <Label muted>
+            Use the private token from your Saathi server. Keep your OpenAI key
+            on the server.
+          </Label>
           <Field
             placeholder="Private server access token"
             secureTextEntry
@@ -777,9 +977,22 @@ export default function Home() {
             label="Save access token"
             press={() =>
               attempt(async () => {
+                if (/^sk-/i.test(token.trim())) {
+                  Alert.alert(
+                    "Use a Saathi server token",
+                    "Do not enter an OpenAI key here.",
+                  );
+                  return;
+                }
+                if (native.isLive()) await native.endLive();
                 await SecureStore.setItemAsync("token", token.trim());
                 setToken("");
-                await server.refetch();
+                if (cloud) await server.refetch();
+                else
+                  Alert.alert(
+                    "Token saved",
+                    "Turn on AI answers and commands to connect.",
+                  );
               })
             }
           />
@@ -794,11 +1007,9 @@ export default function Home() {
             "This removes reminders, saved details, preferences, history and your server token.",
             async () => {
               stop(true);
-              await native.bubble(
-                false,
-                preferredLanguage(),
-                p.reduce === "on",
-              );
+              if (native.isLive()) await native.endLive();
+              await native.setNotch(false, true);
+              setBubble(false);
               await SecureStore.deleteItemAsync("token");
               await db("wipe");
               write("");
@@ -832,7 +1043,7 @@ export default function Home() {
                   accessibilityRole="button"
                   accessibilityLabel="Assistant settings"
                   onPress={() => {
-                    stop();
+                    if (live === "off") stop();
                     navigate("Settings");
                   }}
                   style={headerButton}
@@ -841,18 +1052,19 @@ export default function Home() {
                 </Pressable>
                 <VoiceNotch
                   mood={mood}
-                  phase={phase}
+                  phase={live !== "off" && !active ? "Listening" : phase}
                   expand={() => expand(!expanded)}
                   language={preferredLanguage()}
                   reduce={p.reduce === "on"}
                   speaking={speaking}
                   mic={() => {
                     show(null);
-                    expand(true);
-                    void mic();
+                    if (live !== "off") void native.endLive();
+                    else startConversation();
                   }}
                   stop={() => {
-                    stop();
+                    if (live !== "off") void native.endLive();
+                    else stop();
                     expand(false);
                   }}
                 />

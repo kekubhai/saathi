@@ -15,9 +15,6 @@
         "open_app",
         "open_settings",
         "go_home",
-        "go_back",
-        "read_screen",
-        "scroll_down",
         "speak_text",
         "answer",
         "stop_assistant",
@@ -37,15 +34,8 @@
         "prepare_uber_ride",
         "search_youtube",
         "prepare_calendar_event",
-        "search_web",
-        "open_spotify",
-        "search_amazon",
-        "search_flipkart",
-        "search_blinkit",
-        "search_swiggy",
-        "search_zomato",
-        "explain_screen",
-        "translate_selected_text"
+        "search_play_store",
+        "search_web"
       ]
     },
     "target": {

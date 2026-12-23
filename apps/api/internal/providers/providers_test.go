@@ -66,7 +66,7 @@ func TestFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, e := (Mock{}).Interpret(ctx, Request{}); e == nil {
+	if _, _, e := (SDK{}).Interpret(ctx, Request{}); e == nil {
 		t.Fatal("cancel")
 	}
 }

@@ -5,6 +5,8 @@ import { schema, type Language, type Plan } from "./policy";
 export type Exchange = { question: string; answer: string };
 export type Prompt = {
   text: string;
+  frame?: string;
+  task?: string;
   language: Language;
   pending: string;
   now: string;
@@ -15,7 +17,7 @@ export interface AssistantEngine {
     prompt: Prompt,
     signal: AbortSignal,
     sentence: (text: string) => void,
-  ): Promise<{ plan: Plan; mock: boolean }>;
+  ): Promise<{ plan: Plan; mock: false }>;
 }
 
 // This transport receives only a transcript and a bounded conversation. Android
@@ -24,7 +26,7 @@ export const textEngine: AssistantEngine = {
   respond: (prompt, signal, sentence) =>
     api(
       "assistant/stream",
-      z.object({ plan: schema, mock: z.boolean() }),
+      z.object({ plan: schema, mock: z.literal(false) }),
       signal,
       prompt,
       sentence,

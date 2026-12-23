@@ -27,17 +27,31 @@ interface Bridge {
     event: "voice",
     listener: (event: { level?: number; text?: string }) => void,
   ): { remove(): void };
+  addListener(
+    event: "live",
+    listener: (event: { action: string; text: string }) => void,
+  ): { remove(): void };
+  startLive(
+    endpoint: string,
+    token: string,
+    mode: "voice" | "app" | "screen",
+  ): Promise<void>;
+  endLive(): Promise<void>;
+  isLive(): boolean;
+  liveListening(): boolean;
+  liveFrame(): Promise<string | null>;
   takeTap(): boolean;
   end(): void;
   stop(): void;
-  connected(): boolean;
-  visible(app: string): Promise<boolean>;
-  enabled(): boolean;
-  state(s: string): Promise<void>;
-  bubble(on: boolean, lang: string, reduce: boolean): Promise<void>;
+  guide(code: string): void;
+  canOverlay(): boolean;
+  notchRunning(): boolean;
+  setNotch(on: boolean, reduce: boolean): Promise<void>;
   recognize(lang: string, online: boolean): Promise<string>;
   speak(text: string, lang: string, rate: number): Promise<void>;
   local(op: string, data: string): Promise<string>;
+  canReadContacts(): boolean;
+  findContacts(name: string): Promise<Contact[]>;
   pick(): Promise<Contact | null>;
   geocode(q: string): Promise<Place[]>;
   launch(
@@ -46,8 +60,6 @@ interface Bridge {
     detail: string,
     at: number,
   ): Promise<string>;
-  leave(): Promise<boolean>;
-  assist(tool: string, lang: string): Promise<string>;
 }
 export const native = requireNativeModule<Bridge>("Saathi");
 export const useMemory = create<Memory>(() => ({
@@ -65,10 +77,22 @@ export async function db(op = "list", body: Record<string, unknown> = {}) {
   return result;
 }
 export const pref = (id: string, value: string) => db("pref", { id, value });
-export const endpoint =
+export function normalizeServer(value: string) {
+  const raw = value.trim();
+  if (!/^https:\/\/[^/?#@\s\\]+\/?$/i.test(raw)) return "";
+  try {
+    const url = new URL(raw);
+    return url.hostname && url.protocol === "https:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
+const endpoint =
   process.env.EXPO_PUBLIC_API_URL || (__DEV__ ? "http://10.0.2.2:8080" : "");
-export const canUseCloud =
-  !!endpoint && (__DEV__ || endpoint.startsWith("https://"));
+export function serverAddress(prefs: Record<string, string>) {
+  if (prefs.server) return normalizeServer(prefs.server);
+  return __DEV__ || endpoint.startsWith("https://") ? endpoint : "";
+}
 export async function api<T>(
   path: string,
   validator: z.ZodType<T>,
@@ -76,7 +100,8 @@ export async function api<T>(
   data?: unknown,
   sentence?: (value: string) => void,
 ) {
-  if (!canUseCloud) throw Error("Configure HTTPS API");
+  const endpoint = serverAddress(useMemory.getState().prefs);
+  if (!endpoint) throw Error("Configure HTTPS API");
   const token = await SecureStore.getItemAsync("token");
   const timeout = new AbortController();
   const abort = () => timeout.abort();
@@ -125,5 +150,9 @@ export async function api<T>(
 export const config = () =>
   api(
     "config",
-    z.object({ mock: z.boolean(), reasoning: z.string().optional() }),
+    z.object({
+      mock: z.literal(false),
+      reasoning: z.string().optional(),
+      vision: z.boolean().optional(),
+    }),
   );

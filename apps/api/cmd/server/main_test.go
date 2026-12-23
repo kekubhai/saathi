@@ -12,17 +12,29 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	p "saathi/internal/providers"
 	"strings"
 	"testing"
 	"time"
 )
 
+type fixture struct{}
+
+func (fixture) Interpret(ctx context.Context, r p.Request) (p.Plan, int, error) {
+	return p.Plan{Tool: "open_app", Target: "youtube", Language: r.Language}, 0, ctx.Err()
+}
+func (fixture) Transcribe(ctx context.Context, _ []byte) (p.Transcript, error) {
+	return p.Transcript{Text: "test", Language: "en-IN"}, ctx.Err()
+}
+func (fixture) Synthesize(ctx context.Context, _ p.Voice) ([]byte, error) {
+	return []byte("sample"), ctx.Err()
+}
 func testAPI(t *testing.T) *api {
 	t.Helper()
-	for k, v := range map[string]string{"ENABLE_MOCK_PROVIDERS": "true", "APP_ENV": "development", "API_TOKEN": "", "DATABASE_URL": "", "DAILY_USER_REQUEST_LIMIT": "100", "DAILY_BUDGET_MICRO_INR": "0"} {
+	for k, v := range map[string]string{"SARVAM_API_KEY": "fixture", "STT_PER_SECOND": "1", "TTS_PER_CHARACTER": "1", "APP_ENV": "development", "API_TOKEN": "", "DATABASE_URL": "", "DAILY_USER_REQUEST_LIMIT": "100", "DAILY_BUDGET_MICRO_INR": "0"} {
 		t.Setenv(k, v)
 	}
-	return setup()
+	return &api{brain: fixture{}, stt: fixture{}, tts: fixture{}, timeout: 30 * time.Second}
 }
 func call(h http.Handler, path, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -127,7 +139,7 @@ func TestStream(t *testing.T) {
 		t.Fatal(e)
 	}
 	var status, plan obj
-	if wsjson.Read(ctx, c, &status) != nil || status["state"] != "thinking" || wsjson.Read(ctx, c, &plan) != nil || plan["mock"] != true {
+	if wsjson.Read(ctx, c, &status) != nil || status["state"] != "thinking" || wsjson.Read(ctx, c, &plan) != nil || plan["mock"] != false {
 		t.Fatal(status, plan)
 	}
 }
@@ -156,7 +168,7 @@ func TestAIWorker(t *testing.T) {
 	}))
 	defer provider.Close()
 	testAPI(t)
-	for k, v := range map[string]string{"ENABLE_MOCK_PROVIDERS": "false", "AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
+	for k, v := range map[string]string{"AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
 		t.Setenv(k, v)
 	}
 	h := setup().routes()
@@ -206,7 +218,7 @@ func TestStreamingAI(t *testing.T) {
 	}))
 	defer provider.Close()
 	testAPI(t)
-	for k, v := range map[string]string{"ENABLE_MOCK_PROVIDERS": "false", "AI_STREAM": "true", "AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
+	for k, v := range map[string]string{"AI_STREAM": "true", "AI_PROVIDER": "compatible", "AI_API_KEY": "fixture", "AI_MODEL": "demo", "AI_BASE_URL": provider.URL + "/v1", "DAILY_BUDGET_MICRO_INR": "1000000", "LLM_PER_TOKEN": "1", "REQUEST_TIMEOUT_SECONDS": "20"} {
 		t.Setenv(k, v)
 	}
 	service := httptest.NewServer(setup().routes())

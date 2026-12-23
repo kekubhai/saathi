@@ -1,15 +1,17 @@
 import { interpret, streamReply } from "./plan.mjs";
-import { text } from "node:stream/consumers";
+import { createInterface } from "node:readline";
 
-// One request per process, with no listening port. The parent owns the deadline.
-// Do not print SDK errors, which can contain credentials or the full prompt.
+// A private pipe, owned by one phone session. Process requests in order, with
+// fresh input and no conversation state. Provider errors may include secrets.
+const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 try {
-  const { config, input, stream } = JSON.parse(await text(process.stdin));
-  const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
-  const result = stream
-    ? await streamReply(config, input, (sentence) => write({ sentence }))
-    : await interpret(config, input);
-  write(result);
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { config, input, stream } = JSON.parse(line);
+    const result = stream
+      ? await streamReply(config, input, (sentence) => write({ sentence }))
+      : await interpret(config, input);
+    write(result);
+  }
 } catch {
-  process.exitCode = 1;
+  process.exit(1);
 }

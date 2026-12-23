@@ -59,3 +59,29 @@ test("SDK structured generation includes schema, transcript and token usage", as
   });
   assert.deepEqual(await interpret(config, input), { plan, tokens: 12 });
 });
+
+test("a shared image is separate from the corrected task and user instructions", async (t) => {
+  const frame = Buffer.from([255, 216, 255, 217]).toString("base64");
+  const task = "search_play_store prior title";
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const body = JSON.parse(init.body);
+    const [text, image] = body.messages.at(-1).content;
+    assert.deepEqual(JSON.parse(text.text), { ...input, task });
+    assert.equal(image.image_url.url, "data:image/jpeg;base64," + frame);
+    assert.equal(image.image_url.detail, "low");
+    assert.equal(body.store, false);
+    return Response.json({
+      id: "fixture",
+      model: config.model,
+      created: 1,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: JSON.stringify(plan) },
+          finish_reason: "stop",
+        },
+      ],
+    });
+  });
+  await interpret(config, { ...input, task, frame });
+});

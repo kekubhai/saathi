@@ -20,6 +20,8 @@ type Exchange struct {
 	Answer   string `json:"answer"`
 }
 type Request struct {
+	Frame    []byte     `json:"frame,omitempty"`
+	Task     string     `json:"task,omitempty"`
 	History  []Exchange `json:"history,omitempty"`
 	Text     string     `json:"text"`
 	Language string     `json:"language"`
@@ -59,7 +61,6 @@ type Client struct {
 	HTTP       *http.Client
 	Key, Model string
 }
-type Mock struct{}
 type object = map[string]any
 
 var Invalid = errors.New("invalid provider output")
@@ -93,21 +94,6 @@ func Validate(raw string) (Plan, error) {
 	}
 	return p, nil
 }
-func (Mock) Interpret(ctx context.Context, r Request) (Plan, int, error) {
-	p := Plan{Tool: "ask_clarification", Language: r.Language}
-	if strings.Contains(strings.ToLower(r.Text), "youtube") {
-		p.Tool = "open_app"
-		p.Target = "youtube"
-	}
-	return p, 0, ctx.Err()
-}
-func (Mock) Transcribe(ctx context.Context, b []byte) (Transcript, error) {
-	return Transcript{"Open YouTube", "en-IN"}, ctx.Err()
-}
-func (Mock) Synthesize(ctx context.Context, v Voice) ([]byte, error) {
-	return nil, errors.New("mock uses native speech")
-}
-
 func (c Client) post(ctx context.Context, url, kind string, data []byte, out any) error {
 	if c.Key == "" || c.Model == "" {
 		return Missing

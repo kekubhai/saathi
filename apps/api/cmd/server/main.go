@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -49,7 +52,6 @@ type api struct {
 	stt         p.STT
 	tts         p.TTS
 	brain       p.Reasoner
-	mock        bool
 	token       string
 	db          *pgxpool.Pool
 	timeout     time.Duration
@@ -58,30 +60,24 @@ type api struct {
 	count, cost int
 	minute      int64
 	burst       int
+	voiceMu     sync.Mutex
+	planner     atomic.Pointer[p.LivePlanner]
 }
 
 func setup() *api {
-	a := &api{mock: os.Getenv("ENABLE_MOCK_PROVIDERS") == "true", token: os.Getenv("API_TOKEN"), timeout: time.Duration(num("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second}
+	a := &api{token: os.Getenv("API_TOKEN"), timeout: time.Duration(num("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second}
 	development := os.Getenv("APP_ENV") == "development"
-	var sdk p.SDK
-	if !a.mock {
-		var err error
-		sdk, err = p.Settings()
-		if err != nil {
-			if development && os.Getenv("ENABLE_MOCK_PROVIDERS") == "auto" && errors.Is(err, p.NoKey) {
-				a.mock = true
-			} else {
-				panic(err)
-			}
-		}
+	sdk, err := p.Settings()
+	if err != nil {
+		panic(err)
 	}
-	if !development && (len(a.token) < 32 || a.mock || os.Getenv("DATABASE_URL") == "") {
+	if !development && (len(a.token) < 32 || os.Getenv("DATABASE_URL") == "") {
 		panic("production requires DATABASE_URL, API_TOKEN (32+ characters), and live providers")
 	}
 	if a.timeout <= 0 || a.timeout > 90*time.Second {
 		panic("invalid timeout")
 	}
-	if !a.mock && (num("DAILY_BUDGET_MICRO_INR", 0) == 0 || num("LLM_PER_TOKEN", 0) == 0) {
+	if num("DAILY_BUDGET_MICRO_INR", 0) == 0 || num("LLM_PER_TOKEN", 0) == 0 {
 		panic("set positive DAILY_BUDGET_MICRO_INR and LLM_PER_TOKEN before live use")
 	}
 	if d := os.Getenv("DATABASE_URL"); d != "" {
@@ -91,29 +87,23 @@ func setup() *api {
 			panic("check DATABASE_URL")
 		}
 	}
-	if a.mock {
-		a.stt = p.Mock{}
-		a.tts = p.Mock{}
-		a.brain = p.Mock{}
-	} else {
-		client := func(kind, model string) p.Client {
-			return p.Client{HTTP: &http.Client{Timeout: a.timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Key: os.Getenv(strings.ToUpper(kind) + "_API_KEY"), Model: os.Getenv(model + "_MODEL")}
-		}
-		if env("DEFAULT_STT_PROVIDER", "sarvam") != "sarvam" || env("DEFAULT_TTS_PROVIDER", "sarvam") != "sarvam" {
-			panic("unsupported speech provider")
-		}
-		a.stt = client("sarvam", "SARVAM_STT")
-		a.tts = client("sarvam", "SARVAM_TTS")
-		if _, err := exec.LookPath("node"); err != nil {
-			panic("install Node 22+ for the AI SDK")
-		}
-		for _, path := range []string{"ai/worker.mjs", "node_modules/ai/package.json"} {
-			if _, err := os.Stat(path); err != nil {
-				panic("run npm ci and start the API from apps/api")
-			}
-		}
-		a.brain = sdk
+	client := func(kind, model string) p.Client {
+		return p.Client{HTTP: &http.Client{Timeout: a.timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Key: os.Getenv(strings.ToUpper(kind) + "_API_KEY"), Model: os.Getenv(model + "_MODEL")}
 	}
+	if env("DEFAULT_STT_PROVIDER", "sarvam") != "sarvam" || env("DEFAULT_TTS_PROVIDER", "sarvam") != "sarvam" {
+		panic("unsupported speech provider")
+	}
+	a.stt = client("sarvam", "SARVAM_STT")
+	a.tts = client("sarvam", "SARVAM_TTS")
+	if _, err := exec.LookPath("node"); err != nil {
+		panic("install Node 22+ for the AI SDK")
+	}
+	for _, path := range []string{"ai/worker.mjs", "node_modules/ai/package.json"} {
+		if _, err := os.Stat(path); err != nil {
+			panic("run npm ci and start the API from apps/api")
+		}
+	}
+	a.brain = sdk
 	return a
 }
 func send(w http.ResponseWriter, status int, v any) {
@@ -131,7 +121,7 @@ func decode(r *http.Request, v any) bool {
 }
 func language(s string) bool { return s == "en-IN" || s == "hi-IN" || s == "bn-IN" }
 func valid(r p.Request) bool {
-	if len(r.History) > 2 {
+	if len(r.History) > 2 || len(r.Task) > 480 || p.Sensitive.MatchString(r.Task) {
 		return false
 	}
 	for _, h := range r.History {
@@ -178,25 +168,49 @@ func (a *api) interpret(ctx context.Context, r p.Request) (obj, error) {
 	return a.generate(ctx, r, nil)
 }
 func (a *api) generate(ctx context.Context, r p.Request, emit func(string) error) (obj, error) {
+	if len(r.Frame) > 0 {
+		sdk, ok := a.brain.(p.SDK)
+		if !ok || sdk.Provider != "openai" || sdk.BaseURL != "" || len(a.token) < 32 || len(r.Frame) > 256*1024 {
+			return nil, p.Invalid
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(r.Frame))
+		if err != nil || cfg.Width > 1024 || cfg.Height > 1024 || cfg.Width < 1 || cfg.Height < 1 {
+			return nil, p.Invalid
+		}
+	}
 	if !valid(r) {
 		return nil, p.Invalid
 	}
 	rate := num("LLM_PER_TOKEN", 0)
+	day := time.Now().UTC().Format("2006-01-02")
 	if !a.reserve(ctx, rate*4096, 0, 0) {
 		return nil, errors.New("quota")
 	}
 	var plan p.Plan
 	var t int
 	var e error
-	if streaming, ok := a.brain.(p.Streamer); ok && emit != nil {
+	if live := a.planner.Load(); live != nil && emit != nil {
+		plan, t, e = live.Stream(ctx, r, emit)
+	} else if streaming, ok := a.brain.(p.Streamer); ok && emit != nil {
 		plan, t, e = streaming.Stream(ctx, r, emit)
 	} else {
 		plan, t, e = a.brain.Interpret(ctx, r)
 	}
-	if a.db != nil && t > 0 {
-		_, _ = a.db.Exec(ctx, "UPDATE usage_daily SET tokens=tokens+$1 WHERE day=$2 AND account=$3", t, time.Now().UTC().Format("2006-01-02"), a.account())
+	// Keep the conservative reservation when a cancellation or provider
+	// error leaves actual usage unknown. Completed turns charge reported usage.
+	if e == nil && t > 0 {
+		delta := (t - 4096) * rate
+		if a.db != nil {
+			_, _ = a.db.Exec(ctx, "UPDATE usage_daily SET tokens=tokens+$1, reserved=GREATEST(0,reserved+$4) WHERE day=$2 AND account=$3", t, day, a.account(), delta)
+		} else {
+			a.mu.Lock()
+			if a.day == day {
+				a.cost = max(0, a.cost+delta)
+			}
+			a.mu.Unlock()
+		}
 	}
-	return obj{"plan": plan, "tokens": t, "estimated_micro_inr": rate * t, "mock": a.mock}, e
+	return obj{"plan": plan, "tokens": t, "estimated_micro_inr": rate * t, "mock": false}, e
 }
 func result(w http.ResponseWriter, v any, e error) {
 	switch {
@@ -230,7 +244,7 @@ func (a *api) routes() http.Handler {
 		if len(token) < 32 || token == a.token || accounts[token] != nil {
 			panic("use distinct 32+ character tokens")
 		}
-		user := &api{stt: a.stt, tts: a.tts, brain: a.brain, mock: a.mock, token: token, db: a.db, timeout: a.timeout}
+		user := &api{stt: a.stt, tts: a.tts, brain: a.brain, token: token, db: a.db, timeout: a.timeout}
 		accounts[token] = user.singleAccount()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -259,7 +273,11 @@ func (a *api) singleAccount() http.Handler {
 			defer func() {
 				slog.Info("request", "id", id, "route", chi.RouteContext(r.Context()).RoutePattern(), "ms", time.Since(start).Milliseconds())
 			}()
-			ctx, cancel := context.WithTimeout(r.Context(), a.timeout)
+			timeout := a.timeout
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/voice/live" {
+				timeout = liveDuration
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -292,6 +310,9 @@ func (a *api) singleAccount() http.Handler {
 					return
 				}
 				size := int64(8192)
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/stream" && len(a.token) >= 32 {
+					size = 360 * 1024
+				}
 				if strings.HasSuffix(r.URL.Path, "/transcribe") {
 					size = 960044
 				}
@@ -299,13 +320,16 @@ func (a *api) singleAccount() http.Handler {
 				next.ServeHTTP(w, r)
 			})
 		})
+		r.Get("/voice/live", a.liveVoice)
 		for _, path := range []string{"/providers/status", "/config"} {
 			r.Get(path, func(w http.ResponseWriter, r *http.Request) {
-				provider := "mock"
+				provider := ""
+				vision := false
 				if sdk, ok := a.brain.(p.SDK); ok {
 					provider = sdk.Provider
+					vision = provider == "openai" && sdk.BaseURL == "" && len(a.token) >= 32
 				}
-				send(w, 200, obj{"mock": a.mock, "reasoning": provider, "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
+				send(w, 200, obj{"vision": vision, "mock": false, "reasoning": provider, "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
 			})
 		}
 		for _, path := range []string{"interpret", "chat", "clarify"} {
@@ -368,7 +392,7 @@ func (a *api) singleAccount() http.Handler {
 			c.Close(websocket.StatusNormalClosure, "done")
 		})
 		r.Post("/speech/transcribe", func(w http.ResponseWriter, r *http.Request) {
-			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("STT_PER_SECOND", 0) == 0) {
+			if os.Getenv("SARVAM_API_KEY") == "" || num("STT_PER_SECOND", 0) == 0 {
 				fail(w, 503, "legacy_speech_disabled")
 				return
 			}
@@ -384,20 +408,16 @@ func (a *api) singleAccount() http.Handler {
 				return
 			}
 			v, e := a.stt.Transcribe(r.Context(), b)
-			result(w, obj{"transcript": v.Text, "language": v.Language, "mock": a.mock, "estimated_micro_inr": cost}, e)
+			result(w, obj{"transcript": v.Text, "language": v.Language, "mock": false, "estimated_micro_inr": cost}, e)
 		})
 		r.Post("/speech/synthesize", func(w http.ResponseWriter, r *http.Request) {
-			if !a.mock && (os.Getenv("SARVAM_API_KEY") == "" || num("TTS_PER_CHARACTER", 0) == 0) {
+			if os.Getenv("SARVAM_API_KEY") == "" || num("TTS_PER_CHARACTER", 0) == 0 {
 				fail(w, 503, "legacy_speech_disabled")
 				return
 			}
 			var v p.Voice
 			if !decode(r, &v) || !language(v.Language) || len(v.Text) == 0 || len(v.Text) > 1000 || p.Sensitive.MatchString(v.Text) || v.Pace < 0.5 || v.Pace > 2 || (v.Speaker != "shubh" && v.Speaker != "ritu") {
 				fail(w, 400, "invalid_voice")
-				return
-			}
-			if a.mock {
-				send(w, 200, obj{"mock": true, "native": true})
 				return
 			}
 			n := len([]rune(v.Text))
@@ -442,7 +462,7 @@ func main() {
 		defer cancel()
 		s.Shutdown(shutdown)
 	}()
-	slog.Info("serving", "address", s.Addr, "mock", a.mock)
+	slog.Info("serving", "address", s.Addr)
 	if e := s.ListenAndServe(); e != nil && e != http.ErrServerClosed {
 		slog.Error("server failed")
 		os.Exit(1)

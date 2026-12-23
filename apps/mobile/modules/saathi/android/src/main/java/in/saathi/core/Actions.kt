@@ -1,6 +1,6 @@
 package dev.saathi.core
 
-import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
@@ -9,40 +9,23 @@ import android.provider.Settings
 import java.util.Calendar
 
 object Actions {
-    val apps =
-        mapOf(
-            "youtube" to "com.google.android.youtube",
-            "maps" to "com.google.android.apps.maps",
-            "whatsapp" to "com.whatsapp",
-            "uber" to "com.ubercab",
-            "spotify" to "com.spotify.music",
-            "amazon" to "in.amazon.mShop.android.shopping",
-            "flipkart" to "com.flipkart.android",
-            "blinkit" to "com.grofers.customerapp",
-            "swiggy" to "in.swiggy.android",
-            "zomato" to "com.application.zomato",
-        )
-
     private fun key(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
-    // Exact name first, then the closest longer name. Never guess from a short fragment.
+    // Exact name first, then a unique longer name. Never guess from a short fragment.
     fun match(labels: List<String>, query: String): Int {
         val q = key(query)
         if (q.length < 2) return -1
         val names = labels.map(::key)
-        val exact = names.indexOf(q)
-        if (exact >= 0 || q.length < 3) return exact
+        val exact = names.indices.filter { names[it] == q }
+        if (exact.isNotEmpty() || q.length < 3) return exact.singleOrNull() ?: -1
         return names.indices
             .filter { names[it].startsWith(q) }
             .ifEmpty { names.indices.filter { q.length > 3 && names[it].contains(q) } }
-            .minByOrNull { names[it].length } ?: -1
+            .singleOrNull() ?: -1
     }
 
-    private fun find(a: Activity, target: String): Intent? {
+    private fun find(a: Context, target: String): Intent? {
         val pm = a.packageManager
-        val known = apps[target]
-        for (id in listOfNotNull(known, if (target == "whatsapp") BUSINESS else null))
-            pm.getLaunchIntentForPackage(id)?.let { return it }
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val installed =
             pm.queryIntentActivities(launcher, 0).filter {
@@ -64,17 +47,18 @@ object Actions {
         return digits
     }
 
-    fun launch(a: Activity, tool: String, target: String, detail: String, at: Long): String {
+    fun launch(a: Context, tool: String, target: String, detail: String, at: Long): String {
         val q = Uri.encode(target)
         fun view(uri: String, app: String? = null) =
             Intent(Intent.ACTION_VIEW, Uri.parse(uri)).also {
-                if (app != null) it.setPackage(apps.getValue(app))
+                if (app != null) it.setPackage(app)
             }
         val intent =
             when (tool) {
                 "open_app" -> find(a, target) ?: return "missing"
                 "open_settings" -> Intent(Settings.ACTION_SETTINGS)
-                "access" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                "overlay_settings" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + a.packageName))
+                "search_play_store" -> view("https://play.google.com/store/search?q=$q&c=apps", "com.android.vending")
                 "permissions" ->
                     Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -87,20 +71,20 @@ object Actions {
                     Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", phone(target), null))
                         .putExtra("sms_body", detail)
                 "draft_whatsapp_message" -> {
-                    val n = phone(target).removePrefix("+")
+                    val n = PhoneContacts.international(a, target)?.removePrefix("+") ?: return "country"
                     view(
                         "https://wa.me/" +
-                            (if (n.length == 10) "91$n" else n) +
+                            n +
                             "?text=" +
                             Uri.encode(detail),
-                        "whatsapp",
+                        "com.whatsapp",
                     )
                 }
                 "open_google_maps",
-                "search_location" -> view("geo:0,0?q=$q", "maps")
+                "search_location" -> view("geo:0,0?q=$q")
                 "search_web" -> view("https://www.google.com/search?q=$q")
                 "search_youtube" ->
-                    view("https://www.youtube.com/results?search_query=$q", "youtube")
+                    view("https://www.youtube.com/results?search_query=$q")
                 "prepare_uber_ride" -> {
                     val coords = detail.split(",").map { it.toDouble() }
                     require(
@@ -108,7 +92,7 @@ object Actions {
                     )
                     view(
                         "https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff%5Blatitude%5D=${coords[0]}&dropoff%5Blongitude%5D=${coords[1]}&dropoff%5Bformatted_address%5D=$q",
-                        "uber",
+                        "com.ubercab",
                     )
                 }
                 "prepare_calendar_event" ->
@@ -127,15 +111,21 @@ object Actions {
             }
         fun send(i: Intent) =
             try {
+                if (a !is android.app.Activity || !NotchService.inside) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 a.startActivity(i)
                 true
             } catch (_: Exception) {
                 false
             }
+        val live = LiveService.current
+        if (live != null && !NotchService.inside && !NotchService.allowed(a)) {
+            live.offerLaunch(intent)
+            return "notification"
+        }
         if (send(intent)) return "dispatched"
         // The preferred app is absent. Use WhatsApp Business, or whatever handles the link.
-        if (tool == "draft_whatsapp_message" && send(intent.setPackage(BUSINESS)))
-            return "dispatched"
+        if (tool == "draft_whatsapp_message")
+            return if (send(intent.setPackage(BUSINESS))) "dispatched" else "missing"
         if (intent.action == Intent.ACTION_VIEW && send(intent.setPackage(null)))
             return "dispatched"
         return "missing"
