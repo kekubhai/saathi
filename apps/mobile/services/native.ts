@@ -4,6 +4,7 @@ import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
 import { z } from "zod";
 export type Contact = { name: string; value: string };
+export type App = { id: string; name: string; icon: string };
 export type Place = { address: string; coords: string };
 type Memory = {
   prefs: Record<string, string>;
@@ -50,9 +51,22 @@ interface Bridge {
     at: number,
   ): Promise<string>;
   leave(): Promise<boolean>;
+  /** Apps with a launcher icon. Shown on screen only, never stored or sent. */
+  installed(): Promise<App[]>;
+  /** Press Install in Play Store for this app, after the user agrees. Returns the name, or "". */
+  install(name: string): Promise<string>;
+  /** Bring Saathi in front of another app, optionally to listen there. */
+  front(listen: boolean): Promise<void>;
+  /** setTimeout pauses while another app is in front. This does not. */
+  wait(ms: number): Promise<void>;
   assist(tool: string, lang: string): Promise<string>;
 }
 export const native = requireNativeModule<Bridge>("Saathi");
+// A development app built before the native timer existed can still load this code.
+export const pause = (ms: number) =>
+  typeof native.wait === "function"
+    ? native.wait(ms)
+    : new Promise<void>((resolve) => setTimeout(resolve, ms));
 export const useMemory = create<Memory>(() => ({
   prefs: {},
   contacts: [],
@@ -87,7 +101,10 @@ export async function api<T>(
   signal?.throwIfAborted?.();
   if (signal?.aborted) throw Error("Cancelled");
   signal?.addEventListener("abort", abort);
-  const timer = setTimeout(abort, 31000);
+  let finished = false;
+  void pause(31000).then(() => {
+    if (!finished) abort();
+  });
   try {
     const wav = data instanceof Uint8Array;
     const request = sentence
@@ -129,7 +146,7 @@ export async function api<T>(
     }
     return validator.parse(await res.json());
   } finally {
-    clearTimeout(timer);
+    finished = true;
     signal?.removeEventListener("abort", abort);
   }
 }

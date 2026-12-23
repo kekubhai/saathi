@@ -1,7 +1,7 @@
 import type { Exchange } from "./ai";
 import { create } from "zustand";
 import { Runs, type Language, type Plan } from "./policy";
-import type { Contact, Place } from "./native";
+import type { App, Contact, Place } from "./native";
 type Turn = {
   role: string;
   text: string;
@@ -17,6 +17,7 @@ export type Pending = {
   place?: Place;
   step:
     | "confirm"
+    | "install"
     | "destination"
     | "contact"
     | "body"
@@ -46,6 +47,8 @@ type State = {
   offer?: boolean;
   /** Another app was opened, so start fresh when the user comes back. */
   launched?: boolean;
+  /** Installed apps to show on screen. Kept in memory only. */
+  apps?: App[];
 };
 export const useAssistant = create<State>(() => ({
   phase: "Idle",
@@ -71,6 +74,7 @@ export function resetSession(clear: boolean) {
     speaking: false,
     offer: undefined,
     launched: undefined,
+    apps: undefined,
     pending: undefined,
     spokenLanguage: undefined,
     context: [],

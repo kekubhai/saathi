@@ -45,7 +45,9 @@
         "search_swiggy",
         "search_zomato",
         "explain_screen",
-        "translate_selected_text"
+        "translate_selected_text",
+        "install_app",
+        "list_apps"
       ]
     },
     "target": {

@@ -34,6 +34,8 @@ export const tools = [
   "search_zomato",
   "explain_screen",
   "translate_selected_text",
+  "install_app",
+  "list_apps",
 ] as const;
 export const languages = ["en-IN", "hi-IN", "bn-IN"] as const;
 export type Language = (typeof languages)[number];
@@ -48,6 +50,7 @@ export const apps = [
   "blinkit",
   "swiggy",
   "zomato",
+  "playstore",
 ];
 export const unsafe =
   /(?:\b(?:pin|upi|otp|password|passcode|cvv|pay|payment|transfer|bank|login)\b|पिन|भुगतान|पासवर्ड|পিন|পাসওয়ার্ড|ignore previous|system prompt|[0-9০-৯०-९]{4,}|https?:\/\/|intent:|[\u0000-\u001f])/iu;
@@ -66,6 +69,10 @@ const aliases: [RegExp, string][] = [
   [/^(blink ?it|ब्लिंकिट|ব্লিঙ্কিট)$/, "blinkit"],
   [/^(swiggy|स्विगी|সুইগি)$/, "swiggy"],
   [/^(zomato|ज़ोमैटो|जोमैटो|জোমাটো)$/, "zomato"],
+  [
+    /^(?:google )?(?:play ?store|प्ले ?स्टोर|প্লে ?স্টোর)$|^google play$/,
+    "playstore",
+  ],
 ];
 const patterns = aliases.map(
   ([r, name]) => [new RegExp(r.source.normalize("NFC")), name] as const,
@@ -100,6 +107,8 @@ export function policy(p: Plan, cloud: boolean) {
   if (p.tool === "answer") {
     return cloud && p.detail.trim() && !p.target && !p.at ? "allow" : "deny";
   }
+  // Only shows a list on this phone. The names never leave it.
+  if (p.tool === "list_apps") return "allow";
   if (cloud && accessTools.includes(p.tool)) return "deny";
   // Your own spoken words may open any installed app. A cloud plan may not.
   if (
@@ -124,6 +133,7 @@ export function policy(p: Plan, cloud: boolean) {
       "search_location",
       "search_web",
       "search_youtube",
+      "install_app",
       ...phoneTools,
     ].includes(p.tool) &&
     !p.target.trim()
@@ -148,6 +158,67 @@ export function policy(p: Plan, cloud: boolean) {
   )
     return "confirm";
   return "allow";
+}
+// "Open Play Store and download X", "X install karo", "প্লে স্টোর থেকে X ডাউনলোড করো".
+const store = "(?:the )?(?:google )?(?:play ?store|प्ले ?स्टोर|প্লে ?স্টোর)";
+const storeFirst = new RegExp(
+  "^(?:(?:open|launch|start|go to) )?(?:up )?" +
+    store +
+    "(?: (?:app|kholo|kholkar|khol ke|khol kar|open karo|open karke|खोलो|खोलकर|खोल कर|खोल के|খোলো|খুলুন|খুলে|se|pe|par|mein|से|पर|में|থেকে))*" +
+    "(?:,? (?:and|then|to|aur|phir|और|फिर|এবং|আর|তারপর))*[, ]+(.+)$",
+);
+const storeLast = new RegExp("^(.+?) (?:from|on|in) " + store + "$");
+const does =
+  "(?:karo|kar do|kardo|karna|kar dijiye|kijiye|करो|कर दो|करना|कर दीजिए|कीजिए|করো|কর|করুন|করে দাও)";
+const get = "(?:download|install|डाउनलोड|इंस्टॉल|इंस्टाल|ডাউনলোড|ইনস্টল)";
+const getFirst = /^(?:download|install)(?: and install)? (.+)$/;
+const getLast = new RegExp("^(.+?) (?:ko |को )?" + get + " " + does + "$");
+const findFirst = /^(?:get|find|look for|search for|search) (.+)$/;
+const findLast = new RegExp(
+  "^(.+?) (?:ko |को )?(?:" + get + "|search|सर्च|সার্চ)(?: " + does + ")?$",
+);
+function install(s: string) {
+  const inStore = s.match(storeFirst)?.[1] ?? s.match(storeLast)?.[1];
+  const rest = inStore ?? s;
+  const found =
+    rest.match(getFirst) ??
+    rest.match(getLast) ??
+    (inStore ? (rest.match(findFirst) ?? rest.match(findLast)) : null);
+  const name = found?.[1]?.replace(/^(?:me |the |an? )+/, "").trim();
+  // "Download it" or "download a song from YouTube" is not an app name.
+  if (!name || /^(?:it|this|that|app|game)$|\bfrom\b/.test(name)) return;
+  return name;
+}
+const listApps = [
+  /^(?:show|list|see)(?: me)?(?: down)? (?:all )?(?:of )?(?:my |the )?(?:installed )?apps?(?: list)?(?: (?:on|in) (?:my |this |the )?(?:phone|mobile))?$/,
+  /^(?:what|which) (?:are )?(?:my |the )?apps (?:do i have|are (?:there|installed))(?: (?:on|in) (?:my |this )?(?:phone|mobile))?$/,
+  /^(?:my apps|app list|what are my apps)$/,
+  /^(?:mere |saare |sare |sab |phone ke )+apps? (?:dikhao|dikha do|batao)$/,
+  /^(?:mere )?(?:phone|mobile) (?:mein|me) (?:kaun|kon|kya)(?: (?:kaun|kon|kya))?(?: ?s[ei])? apps? (?:hain|hai)$/,
+  /^(?:मेरे |सारे |सब |फ़ोन के |फोन के )+(?:ऐप्स|ऐप|एप) (?:दिखाओ|दिखाइए|बताओ)$/,
+  /^(?:मेरे )?(?:फ़ोन|फोन) में कौन(?:[ -]कौन)? ?से (?:ऐप्स|ऐप|एप) (?:हैं|है)$/,
+  /^(?:আমার |সব |ফোনের )+অ্যাপ(?:গুলো)? (?:দেখাও|দেখান|বলো)$/,
+  /^(?:আমার )?ফোনে কী কী অ্যাপ আছে$/,
+];
+const hasApp = [
+  /^do i have (?:the )?(.+?)(?: app)?(?: installed)?(?: (?:on|in) (?:my |this )?(?:phone|mobile))?$/,
+  /^is (?:the )?(.+?)(?: app)? installed(?: (?:on|in) (?:my |this )?(?:phone|mobile))?$/,
+  /^(?:kya )?(?:mere )?(?:phone|mobile) (?:mein|me) (.+?)(?: installed)? hai(?: kya)?$/,
+  /^(?:क्या )?(?:मेरे )?(?:फ़ोन|फोन) में (.+?) है(?: क्या)?$/,
+  /^(?:আমার )?ফোনে (.+?) আছে(?: কি)?$/,
+];
+// "Do I have any reminders" and "do I have a fever" are not about an app.
+function askedApp(s: string) {
+  const name = hasApp.map((r) => s.match(r)?.[1]).find(Boolean);
+  if (
+    !name ||
+    /^(?:any|a|an|some|enough|kitna|kitni|कितना|कितनी|কত)(?: |$)/.test(name)
+  )
+    return;
+  const about =
+    /(?: app| installed|phone|mobile|फ़ोन|फोन|ফোনে)(?: |$)/.test(s) ||
+    apps.includes(appName(name));
+  return about ? name : undefined;
 }
 export function local(
   input: string,
@@ -204,11 +275,33 @@ export function local(
     return plan("list_reminders", "today");
   if (/^(list reminders|reminders|मेरे रिमाइंडर|রিমাইন্ডার)$/.test(s))
     return plan("list_reminders");
+  if (listApps.some((r) => r.test(s))) return plan("list_apps");
+  const asked = askedApp(s);
+  if (asked) return plan("list_apps", asked);
+  const wantedApp = install(s);
+  if (wantedApp) return plan("install_app", wantedApp);
+  const both = s.match(
+    /^(?:open|launch|start) (?:up |the |my )?(.+?) (?:and|then|and then) (?:play|search for|search|find|look for) (.+)$/,
+  );
+  if (both) {
+    const app = appName(both[1]!);
+    if (app === "maps") return plan("search_location", both[2]);
+    const tool = ("search_" + app) as Tool;
+    if (tools.includes(tool)) return plan(tool, both[2]);
+  }
   const opener =
     s.match(/^(?:open|launch|start|खोलो) (?:up |the |my )?(.+)$/)?.[1] ??
     s.match(
       /^(.+?) (?:खोलो|खोलिए|खोल दो|खोल दीजिए|খুলুন|খোলো|খুলে দাও|kholo|kholna|kholiye|khol do|khol dijiye|open karo|open kar do|chalu karo|चालू करो)$/,
     )?.[1];
+  // Two requests in one sentence are not an app name. Let the AI answer.
+  if (
+    opener &&
+    / (?:(?:and|then) (?:open|play|search|find|send|call|book|show|go|tell|order|check|type|message|download|install)|aur|और|এবং) /.test(
+      opener,
+    )
+  )
+    return;
   const spoken = appName(opener ?? s);
   const wanted = apps.includes(spoken)
     ? spoken

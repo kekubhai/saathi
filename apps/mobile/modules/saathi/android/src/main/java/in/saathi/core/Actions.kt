@@ -1,11 +1,17 @@
 package dev.saathi.core
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.Settings
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.util.Calendar
 
 object Actions {
@@ -21,6 +27,7 @@ object Actions {
             "blinkit" to "com.grofers.customerapp",
             "swiggy" to "in.swiggy.android",
             "zomato" to "com.application.zomato",
+            "playstore" to "com.android.vending",
         )
 
     private fun key(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
@@ -38,7 +45,40 @@ object Actions {
             .minByOrNull { names[it].length } ?: -1
     }
 
-    private fun find(a: Activity, target: String): Intent? {
+    private const val ICON = 112
+
+    /** Apps with a launcher icon, for the on-screen list. Never stored or sent. */
+    fun installed(context: Context): List<Map<String, String>> {
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        fun icon(info: ResolveInfo) =
+            try {
+                val bitmap = Bitmap.createBitmap(ICON, ICON, Bitmap.Config.ARGB_8888)
+                info.loadIcon(pm).apply {
+                    setBounds(0, 0, ICON, ICON)
+                    draw(Canvas(bitmap))
+                }
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bitmap.recycle()
+                "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            } catch (_: Exception) {
+                ""
+            }
+        return pm.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != context.packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map {
+                mapOf(
+                    "id" to it.activityInfo.packageName,
+                    "name" to it.loadLabel(pm).toString(),
+                    "icon" to icon(it),
+                )
+            }
+            .sortedBy { it.getValue("name").lowercase() }
+    }
+
+    private fun find(a: Context, target: String): Intent? {
         val pm = a.packageManager
         val known = apps[target]
         for (id in listOfNotNull(known, if (target == "whatsapp") BUSINESS else null))
@@ -64,7 +104,7 @@ object Actions {
         return digits
     }
 
-    fun launch(a: Activity, tool: String, target: String, detail: String, at: Long): String {
+    fun launch(a: Context, tool: String, target: String, detail: String, at: Long): String {
         val q = Uri.encode(target)
         fun view(uri: String, app: String? = null) =
             Intent(Intent.ACTION_VIEW, Uri.parse(uri)).also {
@@ -73,6 +113,8 @@ object Actions {
         val intent =
             when (tool) {
                 "open_app" -> find(a, target) ?: return "missing"
+                // Only from a tap in the app list. Plans cannot name this.
+                "package" -> a.packageManager.getLaunchIntentForPackage(target) ?: return "missing"
                 "open_settings" -> Intent(Settings.ACTION_SETTINGS)
                 "access" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 "permissions" ->
@@ -98,6 +140,8 @@ object Actions {
                 }
                 "open_google_maps",
                 "search_location" -> view("geo:0,0?q=$q", "maps")
+                // Only shows the store search. The user picks the app and taps Install.
+                "install_app" -> view("market://search?q=$q&c=apps", "playstore")
                 "search_web" -> view("https://www.google.com/search?q=$q")
                 "search_youtube" ->
                     view("https://www.youtube.com/results?search_query=$q", "youtube")
@@ -125,6 +169,7 @@ object Actions {
                 }
                 else -> return "unsupported"
             }
+        if (a !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         fun send(i: Intent) =
             try {
                 a.startActivity(i)

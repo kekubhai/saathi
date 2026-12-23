@@ -1,13 +1,16 @@
 package dev.saathi.core
 
 import android.accessibilityservice.AccessibilityService
+import android.Manifest
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -21,6 +24,8 @@ class AssistService : AccessibilityService() {
     companion object {
         @Volatile var current: AssistService? = null
         @Volatile var event: ((String) -> Unit)? = null
+        /** Stops the microphone at once, without waiting for JavaScript. */
+        @Volatile var mute: (() -> Unit)? = null
         internal val lifecycle = NotchLifecycle()
         private val main = Handler(Looper.getMainLooper())
 
@@ -50,6 +55,15 @@ class AssistService : AccessibilityService() {
     private var overlay: LinearLayout? = null
     private var badge: VoicePill? = null
     private var state = "Idle"
+    private val audio by lazy { requireNotNull(getSystemService(AudioManager::class.java)) }
+    private val focus = AudioManager.OnAudioFocusChangeListener {}
+    private var holding = false
+    private val release = Runnable {
+        @Suppress("DEPRECATION")
+        if (holding) audio.abandonAudioFocus(focus)
+        holding = false
+    }
+    private val fallback = Runnable { if (lifecycle.giveUpTalk()) open(true) }
     private var foreground = ""
 
     fun visible(app: String): Boolean {
@@ -72,6 +86,10 @@ class AssistService : AccessibilityService() {
                 lifecycle.cancelTap()
                 overlay?.visibility = View.GONE
                 voice.stop()
+                if (state == "Listening") {
+                    mute?.invoke()
+                    event?.invoke("stop")
+                }
             } else refresh()
         }
     }
@@ -94,6 +112,39 @@ class AssistService : AccessibilityService() {
 
     fun takeTap(focused: Boolean) =
         lifecycle.takeTap(SystemClock.elapsedRealtime(), focused, unlocked)
+
+    fun takeTalk() = lifecycle.takeTalk(SystemClock.elapsedRealtime(), unlocked)
+
+    /** Bring Saathi forward, and start listening there when asked. */
+    fun open(listen: Boolean) {
+        if (!unlocked) return
+        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        if (listen) lifecycle.tap(SystemClock.elapsedRealtime())
+        try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            if (listen) event?.invoke("listen")
+        } catch (_: Exception) {
+            lifecycle.cancelTap()
+            status("Error")
+        }
+    }
+
+    // Listen without leaving the current app. Pause its sound so it is not heard as speech.
+    private fun talk() {
+        val allowed =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val send = event
+        if (!allowed || send == null || !lifecycle.canTalk()) return open(true)
+        @Suppress("DEPRECATION")
+        audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        holding = true
+        lifecycle.talk(SystemClock.elapsedRealtime())
+        send("talk")
+        main.removeCallbacks(fallback)
+        main.postDelayed(fallback, 1500)
+        main.removeCallbacks(release)
+        main.postDelayed(release, 3000)
+    }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         if (e?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -120,6 +171,10 @@ class AssistService : AccessibilityService() {
         current = null
         unregisterReceiver(screen)
         lifecycle.cancelTap()
+        main.removeCallbacks(fallback)
+        main.removeCallbacks(release)
+        release.run()
+        mute?.invoke()
         hide()
         voice.close()
         state = "Idle"
@@ -146,6 +201,11 @@ class AssistService : AccessibilityService() {
     fun status(s: String) {
         state = s
         badge?.update(s, busy)
+        // The reply starts just after a task completes, so wait before other audio resumes.
+        if (holding) {
+            main.removeCallbacks(release)
+            if (!busy) main.postDelayed(release, 1500)
+        }
     }
 
     fun refresh() {
@@ -212,6 +272,7 @@ class AssistService : AccessibilityService() {
         fun stopSession() {
             lifecycle.cancelTap()
             voice.stop()
+            mute?.invoke()
             event?.invoke("stop")
             status("Idle")
             expand(false)
@@ -219,24 +280,14 @@ class AssistService : AccessibilityService() {
         mic.setOnClickListener {
             expand(false)
             if (busy) stopSession()
-            else if (unlocked) {
-                packageManager.getLaunchIntentForPackage(packageName)?.let {
-                    lifecycle.tap(SystemClock.elapsedRealtime())
-                    try {
-                        startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                        event?.invoke("listen")
-                    } catch (_: Exception) {
-                        lifecycle.cancelTap()
-                        status("Error")
-                    }
-                }
-            }
+            else if (unlocked) talk()
         }
         button("Read aloud") {
             expand(false)
             if (assist("read_screen", prefs.getString("lang", "en-IN")!!) != "Requested")
                 status("Error")
         }
+        button("Open Saathi") { expand(false); open(false) }
         button("Stop") { stopSession() }
         button("Minimize") { expand(false) }
         button("Hide notch") { stopSession(); show(false) }
@@ -246,6 +297,46 @@ class AssistService : AccessibilityService() {
         wm.addView(layout, params)
         overlay = layout
         refresh()
+    }
+
+    /**
+     * Press Install for one named app in the Play Store. Called only after the user agrees.
+     * Returns the app name shown on screen, or an empty string when nothing was pressed.
+     */
+    fun install(name: String): String {
+        if (!unlocked) return ""
+        val store = Actions.apps.getValue("playstore")
+        val root = rootInActiveWindow ?: return ""
+        if (root.packageName?.toString() != store) return ""
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val items = mutableListOf<Store.Item>()
+        fun visit(n: AccessibilityNodeInfo, parent: Int, depth: Int): Boolean {
+            // A password box means Google is asking for something private.
+            if (n.isPassword || depth > 60 || nodes.size >= 1500) return false
+            val at = nodes.size
+            nodes += n
+            val label =
+                if (!n.isVisibleToUser || n.isEditable) ""
+                else (n.text ?: n.contentDescription)?.toString().orEmpty().take(500)
+            items += Store.Item(label, parent)
+            for (i in 0 until n.childCount) {
+                val child = n.getChild(i) ?: continue
+                if (!visit(child, at, depth + 1)) return false
+            }
+            return true
+        }
+        if (!visit(root, -1, 0)) return ""
+        val match = Store.find(items, name) ?: return ""
+        // The label can sit inside the button. Only climb while nothing else is inside.
+        var at = match.button
+        while (at >= 0) {
+            val n = nodes[at]
+            if (n.isClickable && n.isEnabled)
+                return if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) match.name else ""
+            at = items[at].parent
+            if (at < 0 || nodes[at].childCount > 1) return ""
+        }
+        return ""
     }
 
     private data class Element(

@@ -1,4 +1,4 @@
-import { PermissionsAndroid, Platform } from "react-native";
+import { AppState, Linking, PermissionsAndroid, Platform } from "react-native";
 import { quiet } from "./voice";
 import { textEngine } from "./ai";
 import {
@@ -6,12 +6,15 @@ import {
   useMemory,
   db,
   canUseCloud,
+  pause,
   pref,
+  type App,
   type Contact,
   type Place,
 } from "./native";
 import {
   accessTools,
+  appName,
   apps,
   languages,
   local,
@@ -63,6 +66,23 @@ function turn(
     void db("message", { id: role, value: text, language: lang() }).catch(() =>
       set({ notice: "History unavailable" }),
     );
+}
+/** Another app is in front and the user spoke through the floating notch. */
+const away = () => AppState.currentState === "background";
+const key = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+/** Same rule as opening by name: exact, then starts with, then contains. */
+export function findApp(list: App[], spoken: string) {
+  const q = key(appName(spoken));
+  if (q.length < 2) return;
+  const near = (test: (name: string) => boolean) =>
+    list
+      .filter((x) => test(key(x.name)))
+      .sort((a, b) => a.name.length - b.name.length)[0];
+  return (
+    near((n) => n === q) ??
+    (q.length > 2 ? near((n) => n.startsWith(q)) : undefined) ??
+    (q.length > 3 ? near((n) => n.includes(q)) : undefined)
+  );
 }
 export function stop(clear = false) {
   resetSession(clear);
@@ -122,6 +142,9 @@ function reply(
   turn("assistant", text, privateData, shareable);
   set({ pending });
   phase(error ? "Error" : pending ? "Confirm" : "Completed");
+  // These need a choice on Saathi's own screen.
+  if (away() && ["contact", "choice"].includes(pending?.step ?? ""))
+    void native.front(false).catch(() => {});
   void playback(text, signal, shareable).catch(() => {
     if (!signal.aborted)
       set({ notice: "Install an offline voice in Android settings." });
@@ -149,6 +172,11 @@ export async function notifyPermission() {
 }
 export async function allowOnline() {
   await pref("online", "on");
+  await mic();
+}
+/** The floating notch was tapped over another app. Listen without leaving it. */
+export async function talk() {
+  set({ launched: undefined });
   await mic();
 }
 export async function mic() {
@@ -202,6 +230,16 @@ export async function mic() {
       stop();
       return;
     }
+    // This phone will not let us listen here. Open Saathi and listen there instead.
+    if (
+      listening &&
+      away() &&
+      ["MIC", "SERVICE", "OFFLINE"].includes(code ?? "")
+    ) {
+      stop();
+      await native.front(true).catch(() => {});
+      return;
+    }
     if (listening) {
       const offer = code === "OFFLINE" && prefs().online !== "on";
       reply(s, trouble(code), undefined, true, true, code !== "NETWORK");
@@ -247,8 +285,12 @@ function trouble(code?: string) {
   );
 }
 const title = (app: string) =>
-  ({ whatsapp: "WhatsApp", youtube: "YouTube", maps: "Google Maps" })[app] ??
-  app.charAt(0).toUpperCase() + app.slice(1);
+  ({
+    whatsapp: "WhatsApp",
+    youtube: "YouTube",
+    maps: "Google Maps",
+    playstore: "Play Store",
+  })[app] ?? app.charAt(0).toUpperCase() + app.slice(1);
 function summary({ p, contact, place }: Pending) {
   return [
     p.tool.replaceAll("_", " "),
@@ -262,6 +304,8 @@ function summary({ p, contact, place }: Pending) {
     .filter(Boolean)
     .join(" · ");
 }
+const installIt =
+  /^(?:(?:yes|haan|हाँ|हां|হ্যাঁ)[, ]+)?(?:(?:install|download)(?: it| this| now| karo| kar do)?|(?:isko |ise |इसे |इसको |এটা )?(?:install|download|इंस्टॉल|डाउनलोड|ইনস্টল|ডাউনলোড)(?: (?:karo|kar do|करो|कर दो|করো|করুন|করে দাও))?)(?: please)?[.!।]?$/i;
 export async function submit(
   input: string,
   selected?: Place,
@@ -279,6 +323,7 @@ export async function submit(
     speaking: false,
     partial: "",
     notice: undefined,
+    apps: undefined,
   });
   const say = (
     t: string,
@@ -307,6 +352,39 @@ export async function submit(
         text,
         !!previous || (!!matched && phoneTools.includes(matched.tool)),
       );
+    if (previous?.step === "install" && (yes || installIt.test(text))) {
+      phase("Performing");
+      let name = "";
+      // The store may still be loading its results.
+      for (let i = 0; i < 4 && !name; i++) {
+        if (i) await pause(800);
+        check(s);
+        name = await native.install(previous.p.target);
+      }
+      check(s);
+      if (name)
+        say(
+          words(
+            "I pressed Install for " + name + ". Play Store will finish it.",
+            name + " के लिए इंस्टॉल दबा दिया है। प्ले स्टोर बाकी काम करेगा।",
+            name + " এর জন্য ইনস্টল চেপেছি। বাকিটা প্লে স্টোর করবে।",
+          ),
+        );
+      else
+        say(
+          words(
+            "I can’t see a free Install button for " +
+              previous.p.target +
+              ". Open its page in Play Store, then tap me and say install.",
+            previous.p.target +
+              " का मुफ़्त इंस्टॉल बटन नहीं दिखा। प्ले स्टोर में उसका पेज खोलें, फिर मुझे दबाकर इंस्टॉल बोलें।",
+            previous.p.target +
+              " এর ফ্রি ইনস্টল বোতাম পাইনি। প্লে স্টোরে তার পেজ খুলে আমাকে চেপে ইনস্টল বলুন।",
+          ),
+          previous,
+        );
+      return;
+    }
     let pending: Pending | undefined;
     let approved = false;
     if (previous && previous.step === "confirm" && yes) {
@@ -475,13 +553,12 @@ export async function submit(
       const query =
         useMemory.getState().places.find((x) => x.id === p.target.toLowerCase())
           ?.value ?? p.target;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const places = await Promise.race([
         native.geocode(query),
-        new Promise<Place[]>((_, reject) => {
-          timer = setTimeout(() => reject(Error("location")), 12000);
+        pause(12000).then((): Place[] => {
+          throw Error("location");
         }),
-      ]).finally(() => clearTimeout(timer));
+      ]);
       check(s);
       if (!places.length) {
         say("No match. Give the destination with city.", {
@@ -508,6 +585,55 @@ export async function submit(
     phase("Performing");
     check(s);
     const at = Date.parse(p.at) || 0;
+    if (p.tool === "list_apps") {
+      if (typeof native.installed !== "function") {
+        say("Install the newest Saathi app to see your apps.");
+        return;
+      }
+      const list = await native.installed();
+      check(s);
+      if (p.target) {
+        const found = findApp(list, p.target);
+        if (found) {
+          say(
+            words(
+              "Yes, " + found.name + " is on this phone.",
+              "हाँ, " + found.name + " इस फ़ोन में है।",
+              "হ্যাঁ, " + found.name + " এই ফোনে আছে।",
+            ),
+          );
+          return;
+        }
+        const name = title(appName(p.target));
+        say(
+          words(
+            name + " is not on this phone. Shall I find it in Play Store?",
+            name + " इस फ़ोन में नहीं है। प्ले स्टोर में खोजूँ?",
+            name + " এই ফোনে নেই। প্লে স্টোরে খুঁজব?",
+          ),
+          {
+            p: { ...p, tool: "install_app", detail: "", at: "" },
+            cloud: false,
+            step: "confirm",
+          },
+        );
+        return;
+      }
+      const some = list
+        .slice(0, 5)
+        .map((x) => x.name)
+        .join(", ");
+      set({ apps: list });
+      if (away()) void native.front(false).catch(() => {});
+      say(
+        words(
+          `You have ${list.length} apps. Tap one to open it. The first few are ${some}.`,
+          `आपके फ़ोन में ${list.length} ऐप हैं। खोलने के लिए दबाइए। पहले कुछ हैं ${some}।`,
+          `আপনার ফোনে ${list.length}টি অ্যাপ আছে। খুলতে চাপুন। প্রথম কয়েকটি ${some}।`,
+        ),
+      );
+      return;
+    }
     if (p.tool === "list_reminders") {
       const today = new Date().toDateString();
       const list = (await db()).reminders.filter(
@@ -581,8 +707,10 @@ export async function submit(
         say("Enable optional accessibility in Settings first.");
         return;
       }
-      await native.leave();
-      await new Promise((r) => setTimeout(r, 550));
+      if (!away()) {
+        await native.leave();
+        await pause(550);
+      }
       check(s);
       const outcome = await native.assist(p.tool, lang());
       if (outcome !== "Requested")
@@ -607,12 +735,19 @@ export async function submit(
     const target = guide
       ? fallback
       : (pending.place?.address ?? pending.contact?.value ?? p.target);
-    const status = await native.launch(
+    let status = await native.launch(
       guide ? "open_app" : p.tool,
       target,
       pending.place?.coords ?? p.detail,
       at,
     );
+    // A development app built before this action can still open the store.
+    if (status === "unsupported" && p.tool === "install_app") {
+      await Linking.openURL(
+        "market://search?q=" + encodeURIComponent(p.target) + "&c=apps",
+      );
+      status = "dispatched";
+    }
     check(s);
     if (status !== "dispatched") {
       const wanted = p.tool === "open_app" || guide ? title(target) : "";
@@ -628,6 +763,43 @@ export async function submit(
       return;
     }
     set({ launched: true });
+    if (
+      p.tool === "install_app" &&
+      native.connected() &&
+      native.enabled() &&
+      typeof native.install === "function"
+    ) {
+      say(
+        words(
+          "Here is " +
+            p.target +
+            " in Play Store. To install it, tap my button at the top and say yes.",
+          "प्ले स्टोर में " +
+            p.target +
+            " देखिए। इंस्टॉल करने के लिए ऊपर मेरा बटन दबाकर हाँ बोलिए।",
+          "প্লে স্টোরে " +
+            p.target +
+            " দেখুন। ইনস্টল করতে উপরে আমার বোতাম চেপে হ্যাঁ বলুন।",
+        ),
+        { p, cloud: false, step: "install" },
+        false,
+      );
+      return;
+    }
+    if (p.tool === "install_app") {
+      say(
+        words(
+          "Opening Play Store for " +
+            p.target +
+            ". Check the name, then tap Install.",
+          "प्ले स्टोर में " + p.target + " खोज रहा हूँ। नाम देखकर इंस्टॉल दबाइए।",
+          "প্লে স্টোরে " + p.target + " খুঁজছি। নাম দেখে ইনস্টল চাপুন।",
+        ),
+        undefined,
+        false,
+      );
+      return;
+    }
     if (guide && p.target) {
       say("App requested. Search for " + p.target + " there.");
       return;
@@ -645,7 +817,7 @@ export async function submit(
             } as Record<string, string>
           )[p.tool];
     if (app && apps.includes(app) && native.connected()) {
-      await new Promise((r) => setTimeout(r, 650));
+      await pause(650);
       check(s);
       const visible = await native.visible(app);
       check(s);
@@ -695,4 +867,11 @@ export async function submit(
       true,
     );
   }
+}
+/** Open the exact app tapped in the list. */
+export async function openListed(app: App) {
+  stop();
+  const status = await native.launch("package", app.id, "", 0);
+  if (status === "dispatched") set({ launched: true });
+  else set({ notice: "Could not open " + app.name + "." });
 }

@@ -21,12 +21,16 @@ For actions, always fill target. Never leave it empty or put its value in detail
 - prepare_uber_ride, open_google_maps, search_location: target is the destination.
   The phone finds the pickup point, so never ask for it.
 - draft_whatsapp_message, draft_sms, open_dialer: target is the contact name.
+- install_app: finds an app in the Play Store, where the user taps Install.
+  target is only the app name, even if they also said to open the Play Store.
+- list_apps: shows the installed apps. Leave target empty for all of them, or put one
+  app name in target to check if it is installed. You never see the list.
 - search tools: target is the search query. open_app: target is the app slug.
 Examples, with the user's words kept in their language:
 "kal subah 8 baje dawa ki yaad dilana" is {"tool":"create_reminder","target":"dawa","detail":"","at":"<tomorrow>T08:00:00+05:30","language":"hi-IN"}
 "হাওড়া স্টেশন যাব, উবার লাগবে" is {"tool":"prepare_uber_ride","target":"হাওড়া স্টেশন","detail":"","at":"","language":"bn-IN"}
 open_app only supports youtube, maps, whatsapp, uber, spotify, amazon, flipkart,
-blinkit, swiggy, zomato. Use detail for a draft message or "daily" for daily reminders.
+blinkit, swiggy, zomato, playstore. Use detail for a draft message or "daily" for daily reminders.
 Use at only for scheduled tasks, as RFC3339 with offset relative to now. Leave unused
 fields as empty strings. Never return URLs, executable code or arbitrary intents.`;
 

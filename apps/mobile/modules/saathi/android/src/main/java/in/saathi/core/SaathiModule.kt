@@ -3,6 +3,8 @@ package dev.saathi.core
 import android.content.Context
 import android.content.Intent
 import android.location.Geocoder
+import android.os.Handler
+import android.os.Looper
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
@@ -19,7 +21,13 @@ class SaathiModule : Module() {
     private val speech by lazy { Speech(context) }
     private val offline by lazy { Listener { sendEvent("voice", it) } }
     private val recorder by lazy { Recorder { sendEvent("voice", it) } }
+    private val main = Handler(Looper.getMainLooper())
     private var picker: Promise? = null
+    private val focused
+        get() = appContext.currentActivity?.hasWindowFocus() == true
+
+    // Saathi must be in front, or its notch must have just been tapped.
+    private fun mayListen() = focused || AssistService.current?.takeTalk() == true
     private val prefs
         get() = context.getSharedPreferences("bubble", 0)
 
@@ -28,6 +36,10 @@ class SaathiModule : Module() {
         Events("command", "voice")
         OnCreate {
             AssistService.event = { sendEvent("command", mapOf("action" to it)) }
+            AssistService.mute = {
+                offline.cancel()
+                recorder.cancel()
+            }
             if (appContext.currentActivity?.hasWindowFocus() == true) AssistService.foreground(true)
         }
         OnActivityEntersForeground { AssistService.foreground(true) }
@@ -46,6 +58,7 @@ class SaathiModule : Module() {
         }
         OnDestroy {
             AssistService.event = null
+            AssistService.mute = null
             AssistService.taskClosed()
             offline.cancel()
             recorder.cancel()
@@ -65,7 +78,7 @@ class SaathiModule : Module() {
             AssistService.current?.onInterrupt()
         }
         AsyncFunction("recognize") { lang: String, online: Boolean, promise: Promise ->
-                check(activity.hasWindowFocus())
+                check(mayListen())
                 offline.start(context, lang, online) { code, text ->
                     if (text != null) promise.resolve(text)
                     else promise.reject(code, "Speech: $code", null)
@@ -73,7 +86,7 @@ class SaathiModule : Module() {
             }
             .runOnQueue(Queues.MAIN)
         AsyncFunction("record") { promise: Promise ->
-                check(activity.hasWindowFocus())
+                check(mayListen())
                 recorder.start { code, audio ->
                     if (audio != null) promise.resolve(audio)
                     else promise.reject(code, "Recording: $code", null)
@@ -111,9 +124,24 @@ class SaathiModule : Module() {
             .runOnQueue(Queues.MAIN)
         AsyncFunction("local") { op: String, body: String -> Local.run(context, op, body) }
         AsyncFunction("launch") { tool: String, target: String, detail: String, at: Double ->
-                Actions.launch(activity, tool, target, detail, at.toLong())
+                // Android lets the enabled service open apps while Saathi is behind another one.
+                val from: Context = if (focused) activity else AssistService.current ?: activity
+                Actions.launch(from, tool, target, detail, at.toLong())
             }
             .runOnQueue(Queues.MAIN)
+        AsyncFunction("installed") { Actions.installed(context) }
+        AsyncFunction("install") { name: String -> AssistService.current?.install(name).orEmpty() }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("front") { listen: Boolean ->
+                AssistService.current?.open(listen)
+                Unit
+            }
+            .runOnQueue(Queues.MAIN)
+        // JavaScript timers pause while another app is in front. This one does not.
+        AsyncFunction("wait") { ms: Int, promise: Promise ->
+            main.postDelayed({ promise.resolve(null) }, ms.toLong())
+            Unit
+        }
         AsyncFunction("leave") { activity.moveTaskToBack(true) }.runOnQueue(Queues.MAIN)
         AsyncFunction("assist") { tool: String, lang: String ->
                 AssistService.current?.assist(tool, lang) ?: "Unavailable"

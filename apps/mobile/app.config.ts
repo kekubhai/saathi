@@ -9,6 +9,7 @@ const config: ExpoConfig = {
   orientation: "portrait",
   android: {
     package: "dev.saathi.assistant",
+    versionCode: 2,
     allowBackup: false,
     permissions: [
       "RECORD_AUDIO",

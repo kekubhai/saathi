@@ -39,6 +39,35 @@ class NotchLifecycleTest {
     }
 
     @Test
+    fun listeningOverAnotherAppNeedsOneFreshTap() {
+        val n = NotchLifecycle()
+        assertFalse(n.canTalk())
+        n.foreground(true)
+        assertFalse(n.canTalk())
+        n.foreground(false)
+        assertTrue(n.canTalk())
+        assertFalse(n.takeTalk(100, unlocked = true))
+        n.talk(100)
+        assertTrue(n.takeTalk(200, unlocked = true))
+        assertFalse(n.takeTalk(201, unlocked = true))
+        n.talk(300)
+        assertFalse(n.takeTalk(301, unlocked = false))
+        n.talk(400)
+        assertFalse(n.takeTalk(5400, unlocked = true))
+        n.talk(6000)
+        n.cancelTap()
+        assertFalse(n.takeTalk(6001, unlocked = true))
+        n.talk(7000)
+        assertTrue(n.giveUpTalk())
+        assertFalse(n.giveUpTalk())
+        assertFalse(n.takeTalk(7001, unlocked = true))
+        n.talk(8000)
+        n.taskClosed()
+        assertFalse(n.takeTalk(8001, unlocked = true))
+        assertFalse(n.canTalk())
+    }
+
+    @Test
     fun lockDismissalTimeoutAndHideDiscardPendingVoice() {
         val n = NotchLifecycle()
         n.tap(1)

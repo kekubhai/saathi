@@ -9,6 +9,7 @@ import {
   View,
   useColorScheme,
   BackHandler,
+  Image,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -48,9 +49,11 @@ import {
   allowOnline,
   mic,
   notifyPermission,
+  openListed,
   playback,
   stop,
   submit,
+  talk,
   useAssistant,
   words,
 } from "../services/assistant";
@@ -65,6 +68,8 @@ const headerButton = {
   alignItems: "center",
 } as const;
 const sections = ["Family", "Reminders", "Memory", "Settings"] as const;
+const disclosure =
+  "Android calls this an Accessibility service. It lets Saathi show a button over other apps, see which app is open, read supported screens aloud, scroll or go back when you ask, and press Install in Play Store for a free app you name after you say yes. Screen content is not saved or shared. You can turn it off at any time.";
 type Page = "Home" | (typeof sections)[number];
 function attempt(fn: () => Promise<unknown>) {
   void fn().catch(() =>
@@ -82,7 +87,7 @@ function ask(title: string, body: string, fn: () => Promise<unknown>) {
 }
 export default function Home() {
   const { prefs: p, contacts, places, history, reminders } = useMemory();
-  const { phase, pending, turns, notice, offer, speaking, partial } =
+  const { phase, pending, turns, notice, offer, speaking, partial, apps } =
     useAssistant();
   const heard = useVoice((s) => s.heard);
   const [page, go] = useState<Page>("Home");
@@ -113,6 +118,16 @@ export default function Home() {
     enabled: online,
   });
   const welcome = !p.setup;
+  const bubbleReady = connected && bubble;
+  async function setUpNotch() {
+    if (connected) {
+      await native.bubble(true, preferredLanguage(), p.reduce === "on");
+      setBubble(true);
+      return;
+    }
+    await pref("notch", "wanted");
+    await native.launch("access", "", "", 0);
+  }
   function save(key: string, value: string) {
     if (["language", "cloud", "online", "sarvam"].includes(key)) stop(true);
     if (connected && bubble && (key === "language" || key === "reduce")) {
@@ -141,10 +156,17 @@ export default function Home() {
       attempt(async () => {
         await db();
         loaded(true);
+        // The user asked for the notch and has now turned the service on.
+        const saved = useMemory.getState().prefs;
+        if (saved.notch === "wanted" && native.connected()) {
+          await native.bubble(true, preferredLanguage(), saved.reduce === "on");
+          setBubble(true);
+          await pref("notch", "done");
+        }
         if (
           AppState.currentState === "active" &&
           useMemory.getState().prefs.setup &&
-          native.takeTap()
+          native.takeTap?.()
         ) {
           navigate("Home");
           expand(true);
@@ -166,7 +188,9 @@ export default function Home() {
     );
     const b = native.addListener("command", (e) => {
       if (e.action === "stop") stop();
-      else if (AppState.currentState === "active") refresh();
+      else if (e.action === "talk") {
+        if (useMemory.getState().prefs.setup) void talk();
+      } else if (AppState.currentState === "active") refresh();
     });
     return () => {
       a.remove();
@@ -564,6 +588,72 @@ export default function Home() {
           />
         </View>
       )}
+      {idle && !panel && !bubbleReady && p.notch !== "later" && (
+        <View style={[st.sheet, { backgroundColor: c.paper }]}>
+          <Label bold>
+            {words(
+              "Talk to me in any app",
+              "किसी भी ऐप में मुझसे बोलिए",
+              "যেকোনো অ্যাপে আমার সঙ্গে কথা বলুন",
+            )}
+          </Label>
+          <Label muted size={16}>
+            {words(
+              "Add a floating button that stays on top of other apps. On the next screen, find Saathi and turn it on.",
+              "एक बटन जोड़ें जो दूसरे ऐप के ऊपर दिखेगा। अगली स्क्रीन पर साथी ढूँढकर चालू करें।",
+              "অন্য অ্যাপের উপরে থাকবে এমন একটি বোতাম যোগ করুন। পরের স্ক্রিনে সাথী খুঁজে চালু করুন।",
+            )}
+          </Label>
+          <View style={st.row}>
+            <Button
+              primary
+              label={words("Turn on", "चालू करें", "চালু করুন")}
+              press={() =>
+                ask("Turn on the floating button?", disclosure, setUpNotch)
+              }
+            />
+            <Button
+              label={words("Not now", "अभी नहीं", "এখন নয়")}
+              press={() => save("notch", "later")}
+            />
+          </View>
+        </View>
+      )}
+      {apps && mood === "done" && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+          {apps.map((app) => (
+            <Pressable
+              key={app.id}
+              accessibilityRole="button"
+              accessibilityLabel={"Open " + app.name}
+              onPress={() => attempt(() => openListed(app))}
+              style={({ pressed }) => ({
+                width: "33.33%",
+                alignItems: "center",
+                gap: 6,
+                paddingVertical: 12,
+                paddingHorizontal: 4,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              {app.icon ? (
+                <Image
+                  source={{ uri: app.icon }}
+                  style={{ width: 56, height: 56 }}
+                />
+              ) : (
+                <Ionicons name="apps" size={56} color={c.green} />
+              )}
+              <Text
+                numberOfLines={2}
+                style={{ color: c.ink, fontSize: 16, textAlign: "center" }}
+              >
+                {app.name}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       {pending?.step === "confirm" && mood === "done" && (
         <View style={st.row}>
           <Button
@@ -623,6 +713,13 @@ export default function Home() {
       {panel === "actions" && (
         <>
           <View style={[st.row, { justifyContent: "center" }]}>
+            <Button
+              label={words("My apps", "मेरे ऐप", "আমার অ্যাপ")}
+              press={() => {
+                show(null);
+                void submit("show my apps");
+              }}
+            />
             {sections.map((s) => (
               <Button key={s} label={s} press={() => navigate(s)} />
             ))}
@@ -754,16 +851,18 @@ export default function Home() {
       <Label muted>
         The service can inspect accessible text and controls, identify the
         current app and show a voice notch. It reads supported screens aloud
-        locally and can scroll or go back when asked. No screen content is saved
-        or shared. Disable the service in Android Accessibility at any time.
+        locally and can scroll or go back when asked. In Play Store it can press
+        Install for a free app you name, after you say yes. No screen content is
+        saved or shared. Disable the service in Android Accessibility at any
+        time.
       </Label>
       <Button
         label={connected ? "Manage or disable service" : "Accessibility setup"}
         press={() =>
           ask(
             "Open Android Accessibility?",
-            "Allow access only if you want the voice notch, screen reading or navigation described above.",
-            () => native.launch("access", "", "", 0),
+            disclosure,
+            connected ? () => native.launch("access", "", "", 0) : setUpNotch,
           )
         }
       />
@@ -784,8 +883,10 @@ export default function Home() {
       )}
       <Label muted>
         The notch stays on your Home screen and above other apps when you swipe
-        Saathi away. It hides while your phone is locked. Tap to reopen Saathi
-        and speak. Hold for Read aloud, Stop or Hide.
+        Saathi away. It hides while your phone is locked. Tap it to speak
+        without leaving the app you are in. Other sound pauses while I listen.
+        The microphone is used only after a tap. If Saathi was closed, the tap
+        opens it first. Hold for Read aloud, Open Saathi, Stop or Hide.
       </Label>
       <Button
         label="Manage app permissions"

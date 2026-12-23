@@ -57,11 +57,16 @@ const known: Record<string, { ids: string[]; link?: string; web: string }> = {
     link: "zomato://",
     web: "https://www.zomato.com/",
   },
+  playstore: {
+    ids: ["com.android.vending"],
+    web: "https://play.google.com/store/apps",
+  },
 };
 const names: Record<string, string> = {
   whatsapp: "WhatsApp",
   youtube: "YouTube",
   maps: "Google Maps",
+  playstore: "Play Store",
 };
 const pretty = (s: string) =>
   names[s] ?? s.charAt(0).toUpperCase() + s.slice(1);
@@ -96,6 +101,21 @@ async function perform(p: Plan) {
     await Linking.openURL("https://www.youtube.com/results?search_query=" + q);
     return "Searching YouTube for " + p.target + ".";
   }
+  if (p.tool === "install_app") {
+    const search = "search?q=" + q + "&c=apps";
+    try {
+      await Linking.openURL("market://" + search);
+    } catch {
+      await Linking.openURL("https://play.google.com/store/" + search);
+    }
+    return (
+      "Opening Play Store for " +
+      p.target +
+      ". Check the name, then tap Install."
+    );
+  }
+  if (p.tool === "list_apps")
+    return "Listing your apps needs the full Saathi app.";
   if (p.tool === "search_web") {
     await Linking.openURL("https://www.google.com/search?q=" + q);
     return "Searching the web for " + p.target + ".";

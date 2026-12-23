@@ -1,6 +1,14 @@
-import { PermissionsAndroid } from "react-native";
+import { AppState, PermissionsAndroid } from "react-native";
 import { api, native, useMemory } from "../services/native";
-import { mic, stop, submit, useAssistant } from "../services/assistant";
+import {
+  findApp,
+  mic,
+  openListed,
+  stop,
+  submit,
+  talk,
+  useAssistant,
+} from "../services/assistant";
 import { local, policy, schema } from "../services/policy";
 jest.mock("expo-modules-core", () => ({
   requireNativeModule: () => ({
@@ -14,7 +22,12 @@ jest.mock("expo-modules-core", () => ({
     speak: jest.fn(async () => {}),
     launch: jest.fn(),
     leave: jest.fn(),
+    installed: jest.fn(),
+    front: jest.fn(async () => {}),
+    wait: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     connected: () => true,
+    enabled: jest.fn(() => false),
+    install: jest.fn(),
     visible: jest.fn(async () => false),
     assist: jest.fn(),
     geocode: jest.fn(),
@@ -69,6 +82,163 @@ test("any installed app opens from speech, never from a cloud plan", () => {
   expect(policy(p, false)).toBe("allow");
   expect(policy(p, true)).toBe("deny");
   expect(policy({ ...p, target: "com/evil;x" }, false)).toBe("deny");
+});
+test.each([
+  ["open playstore and download subway surfer", "subway surfer"],
+  ["Open Play Store and download Subway Surfers.", "subway surfers"],
+  ["open the google play store then install Ludo King", "ludo king"],
+  ["open play store and search for candy crush", "candy crush"],
+  ["download subway surfers", "subway surfers"],
+  ["install Ludo King from the Play Store", "ludo king"],
+  ["play store se subway surfers download karo", "subway surfers"],
+  ["play store kholo aur subway surfers download karo", "subway surfers"],
+  ["subway surfers install kar do", "subway surfers"],
+  ["प्ले स्टोर खोलो और सबवे सर्फर डाउनलोड करो", "सबवे सर्फर"],
+  ["প্লে স্টোর থেকে সাবওয়ে সার্ফার ডাউনলোড করো", "সাবওয়ে সার্ফার"],
+])("finds the app in Play Store: %s", async (text, name) => {
+  await submit(text);
+  expect(launch).toHaveBeenCalledWith("install_app", name, "", 0);
+  expect(api).not.toHaveBeenCalled();
+});
+test("Play Store itself, and the user still taps Install", async () => {
+  for (const text of ["open play store", "play store kholo", "प्ले स्टोर खोलो"])
+    expect(local(text, "en-IN")).toMatchObject({
+      tool: "open_app",
+      target: "playstore",
+    });
+  await submit("download subway surfers");
+  expect(last()).toMatch(/then tap Install/);
+  const p = local("download subway surfers", "en-IN")!;
+  expect(policy(p, true)).toBe("confirm");
+  expect(policy({ ...p, target: "" }, false)).toBe("clarify");
+});
+test("two requests in one sentence are not one app name", () => {
+  const plan = (s: string) => local(s, "en-IN");
+  expect(plan("open youtube and play old hindi songs")).toMatchObject({
+    tool: "search_youtube",
+    target: "old hindi songs",
+  });
+  expect(plan("open amazon and search for shoes")).toMatchObject({
+    tool: "search_amazon",
+    target: "shoes",
+  });
+  expect(plan("open instagram and send a photo")).toBeUndefined();
+  expect(plan("download it")).toBeUndefined();
+  expect(plan("download a song from youtube")).toBeUndefined();
+});
+const phoneApps = ["Phone", "Subway Surfers", "WhatsApp"].map((name) => ({
+  id: "app." + name,
+  name,
+  icon: "",
+}));
+test.each([
+  "list down my apps on phone",
+  "show my apps",
+  "what apps do I have on my phone?",
+  "mere phone mein kaun kaun se app hain",
+  "मेरे ऐप दिखाओ",
+  "আমার অ্যাপ দেখাও",
+])("lists apps on the phone only: %s", async (text) => {
+  jest.mocked(native.installed).mockResolvedValue(phoneApps);
+  await submit(text);
+  expect(state().apps).toHaveLength(3);
+  expect(state().turns.at(-1)).toMatchObject({
+    private: true,
+    shareable: false,
+  });
+  expect(api).not.toHaveBeenCalled();
+  await openListed(phoneApps[1]!);
+  expect(launch).toHaveBeenCalledWith("package", "app.Subway Surfers", "", 0);
+  expect(state().apps).toBeUndefined();
+});
+test("checks for one app and offers Play Store when it is missing", async () => {
+  jest.mocked(native.installed).mockResolvedValue(phoneApps);
+  await submit("Do I have Subway Surfer on my phone?");
+  expect(last()).toMatch(/Yes, Subway Surfers/);
+  await submit("is ludo king installed");
+  expect(last()).toMatch(/not on this phone/);
+  expect(launch).not.toHaveBeenCalled();
+  await submit("yes");
+  expect(launch).toHaveBeenCalledWith("install_app", "ludo king", "", 0);
+  expect(findApp(phoneApps, "व्हाट्सएप")?.name).toBe("WhatsApp");
+  expect(findApp(phoneApps, "x")).toBeUndefined();
+  expect(local("do i have any reminders", "en-IN")).toBeUndefined();
+  expect(local("do i have a fever", "en-IN")).toBeUndefined();
+});
+describe("speaking over another app", () => {
+  const was = AppState.currentState;
+  beforeEach(() => {
+    AppState.currentState = "background";
+    jest.spyOn(PermissionsAndroid, "request").mockResolvedValue("granted");
+  });
+  afterEach(() => {
+    AppState.currentState = was;
+  });
+  test("acts there without opening Saathi", async () => {
+    jest.mocked(native.recognize).mockResolvedValueOnce("read screen");
+    jest.mocked(native.assist).mockResolvedValueOnce("Requested");
+    await talk();
+    expect(native.assist).toHaveBeenCalledWith("read_screen", "en-IN");
+    expect(native.leave).not.toHaveBeenCalled();
+    expect(native.front).not.toHaveBeenCalled();
+  });
+  test("installs only after the store opens and the user says yes", async () => {
+    jest.mocked(native.enabled).mockReturnValue(true);
+    const press = jest.mocked(native.install);
+    for (const answer of ["yes", "install it", "इंस्टॉल करो"]) {
+      press.mockReset().mockResolvedValue("Subway Surfers");
+      await submit("open play store and download subway surfers");
+      expect(launch).toHaveBeenCalledWith(
+        "install_app",
+        "subway surfers",
+        "",
+        0,
+      );
+      expect(press).not.toHaveBeenCalled();
+      jest.mocked(native.recognize).mockResolvedValueOnce(answer);
+      await talk();
+      expect(press).toHaveBeenCalledTimes(1);
+      expect(press).toHaveBeenCalledWith("subway surfers");
+      expect(last()).toMatch(/pressed Install for Subway Surfers/);
+      await submit("yes").catch(() => {});
+      expect(press).toHaveBeenCalledTimes(1);
+    }
+    press.mockReset();
+    await submit("download subway surfers");
+    await submit("no");
+    expect(state().pending).toBeUndefined();
+    expect(press).not.toHaveBeenCalled();
+    jest.mocked(native.enabled).mockReturnValue(false);
+  });
+  test("says so when there is no clear free Install button", async () => {
+    jest.mocked(native.enabled).mockReturnValue(true);
+    jest.mocked(native.install).mockResolvedValue("");
+    await submit("download subway surfers");
+    await submit("yes");
+    expect(last()).toMatch(/can’t see a free Install button/);
+    expect(state().pending?.step).toBe("install");
+    jest.mocked(native.enabled).mockReturnValue(false);
+  });
+  test("a blocked microphone opens Saathi to listen", async () => {
+    jest
+      .mocked(native.recognize)
+      .mockRejectedValueOnce(Object.assign(Error(), { code: "SERVICE" }));
+    await talk();
+    expect(native.front).toHaveBeenCalledWith(true);
+    expect(state().phase).toBe("Idle");
+  });
+  test("opens Saathi for the app list and for picking a number", async () => {
+    jest.mocked(native.installed).mockResolvedValue(phoneApps);
+    jest.mocked(native.recognize).mockResolvedValueOnce("show my apps");
+    await talk();
+    expect(native.front).toHaveBeenCalledWith(false);
+    expect(state().apps).toHaveLength(3);
+    jest.mocked(native.front).mockClear();
+    jest.mocked(native.recognize).mockResolvedValueOnce("call papa");
+    await talk();
+    expect(native.front).toHaveBeenCalledWith(false);
+    expect(launch).not.toHaveBeenCalled();
+  });
 });
 test("everyday phrasing", () => {
   const plan = (s: string) => local(s, "en-IN");
