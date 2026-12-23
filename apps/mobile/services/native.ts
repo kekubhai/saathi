@@ -1,4 +1,5 @@
 import { requireNativeModule } from "expo-modules-core";
+import { readReply } from "./stream";
 import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
 import { z } from "zod";
@@ -33,10 +34,8 @@ interface Bridge {
   visible(app: string): Promise<boolean>;
   enabled(): boolean;
   state(s: string): Promise<void>;
-  bubble(on: boolean, lang: string): Promise<void>;
-  record(): Promise<string>;
+  bubble(on: boolean, lang: string, reduce: boolean): Promise<void>;
   recognize(lang: string, online: boolean): Promise<string>;
-  play(data: string): Promise<void>;
   speak(text: string, lang: string, rate: number): Promise<void>;
   local(op: string, data: string): Promise<string>;
   pick(): Promise<Contact | null>;
@@ -75,6 +74,7 @@ export async function api<T>(
   validator: z.ZodType<T>,
   signal?: AbortSignal,
   data?: unknown,
+  sentence?: (value: string) => void,
 ) {
   if (!canUseCloud) throw Error("Configure HTTPS API");
   const token = await SecureStore.getItemAsync("token");
@@ -85,21 +85,18 @@ export async function api<T>(
   signal?.addEventListener("abort", abort);
   const timer = setTimeout(abort, 31000);
   try {
-    const binary = data instanceof Uint8Array;
-    const res = await fetch(endpoint + "/api/v1/" + path, {
+    const request = sentence
+      ? (require("expo/fetch") as typeof import("expo/fetch")).fetch
+      : fetch;
+    const res = await request(endpoint + "/api/v1/" + path, {
       method: data ? "POST" : "GET",
       signal: timeout.signal,
       headers: {
         ...(token ? { Authorization: "Bearer " + token } : {}),
-        "Content-Type": binary ? "audio/wav" : "application/json",
+        "Content-Type": "application/json",
       },
-      body: binary
-        ? (data.buffer as ArrayBuffer)
-        : data
-          ? JSON.stringify(data)
-          : undefined,
+      body: data ? JSON.stringify(data) : undefined,
     });
-    const body = await res.json();
     if (!res.ok)
       throw Error(
         res.status === 401
@@ -110,10 +107,23 @@ export async function api<T>(
               ? "Daily limit or storage unavailable"
               : "Request unavailable",
       );
-    return validator.parse(body);
+    if (
+      sentence &&
+      res.body &&
+      res.headers.get("content-type")?.includes("application/x-ndjson")
+    ) {
+      return validator.parse(
+        await readReply(res.body.getReader(), sentence, timeout.signal),
+      );
+    }
+    return validator.parse(await res.json());
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
   }
 }
-export const config = () => api("config", z.object({ mock: z.boolean() }));
+export const config = () =>
+  api(
+    "config",
+    z.object({ mock: z.boolean(), reasoning: z.string().optional() }),
+  );

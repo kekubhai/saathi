@@ -383,6 +383,7 @@ type Props = {
   mic: () => void;
   left: { icon: Icon; label: string; press: () => void };
   right: { icon: Icon; label: string; press: () => void };
+  conversation?: React.ReactNode;
   children?: React.ReactNode;
 };
 export function Stage({
@@ -396,6 +397,7 @@ export function Stage({
   mic,
   left,
   right,
+  conversation,
   children,
 }: Props) {
   const c = useContext(Theme);
@@ -425,33 +427,42 @@ export function Stage({
           alignSelf: "center",
         }}
       >
-        <View style={{ alignItems: "center" }}>
-          <Companion mood={mood} size={size} motion={motion} />
-        </View>
-        {said ? (
-          <Text style={{ color: c.muted, fontSize: 18 }}>“{said}”</Text>
-        ) : null}
-        <View accessibilityLiveRegion="polite" style={{ gap: 4 }}>
-          {idle ? (
-            <Text style={{ color: c.muted, fontSize: 18, textAlign: "center" }}>
-              {status}
-            </Text>
-          ) : null}
-          <Display size={title.length > 90 ? 24 : idle ? 31 : 32} center={idle}>
-            {title}
-          </Display>
-          {!idle && status ? (
-            <Text
-              style={{
-                color: mood === "error" ? c.red : c.green,
-                fontSize: 18,
-                fontWeight: "600",
-              }}
-            >
-              {status}
-            </Text>
-          ) : null}
-        </View>
+        {conversation || (
+          <>
+            <View style={{ alignItems: "center" }}>
+              <Companion mood={mood} size={size} motion={motion} />
+            </View>
+            {said ? (
+              <Text style={{ color: c.muted, fontSize: 18 }}>“{said}”</Text>
+            ) : null}
+            <View accessibilityLiveRegion="polite" style={{ gap: 4 }}>
+              {idle ? (
+                <Text
+                  style={{ color: c.muted, fontSize: 18, textAlign: "center" }}
+                >
+                  {status}
+                </Text>
+              ) : null}
+              <Display
+                size={title.length > 90 ? 24 : idle ? 31 : 32}
+                center={idle}
+              >
+                {title}
+              </Display>
+              {!idle && status ? (
+                <Text
+                  style={{
+                    color: mood === "error" ? c.red : c.green,
+                    fontSize: 18,
+                    fontWeight: "600",
+                  }}
+                >
+                  {status}
+                </Text>
+              ) : null}
+            </View>
+          </>
+        )}
         {chips ? (
           <View
             style={{

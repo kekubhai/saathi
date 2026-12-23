@@ -3,3 +3,7 @@
 !go.sum
 !cmd/**
 !internal/**
+
+!package.json
+!package-lock.json
+!ai/*.mjs

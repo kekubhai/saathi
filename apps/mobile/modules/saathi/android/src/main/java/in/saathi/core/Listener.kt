@@ -9,15 +9,23 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import expo.modules.kotlin.Promise
 
 // Streams loudness and partial words while listening, then resolves the final sentence.
 // Audio stays on the device unless the user has agreed to the phone's speech service (online).
 class Listener(private val emit: (Map<String, Any>) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private var active: SpeechRecognizer? = null
-    private var pending: Promise? = null
+    private var pending: ((String, String?) -> Unit)? = null
+    private val noSpeech = Runnable { finish("SILENT") }
     private val deadline = Runnable { finish("SILENT") }
+
+    // Some installed recognition services ignore the silence extras.
+    // Reset a watchdog on speech activity and on *changed* partial words.
+    private val silence = Runnable { active?.stopListening() }
+    private fun voiceActivity() {
+        main.removeCallbacks(silence)
+        main.postDelayed(silence, 2100)
+    }
 
     fun cancel() {
         if (Looper.myLooper() != Looper.getMainLooper()) main.post { finish("STOPPED") }
@@ -25,7 +33,10 @@ class Listener(private val emit: (Map<String, Any>) -> Unit) {
     }
 
     fun end() {
-        main.post { active?.stopListening() }
+        main.post {
+            main.removeCallbacks(silence)
+            active?.stopListening()
+        }
     }
 
     private fun finish(code: String, text: String? = null) {
@@ -34,11 +45,13 @@ class Listener(private val emit: (Map<String, Any>) -> Unit) {
         pending = null
         active = null
         main.removeCallbacks(deadline)
+        main.removeCallbacks(noSpeech)
+        main.removeCallbacks(silence)
         recognizer?.destroy()
-        if (text != null) promise?.resolve(text) else promise?.reject(code, "Speech: $code", null)
+        promise?.invoke(code, text)
     }
 
-    fun start(context: Context, lang: String, online: Boolean, promise: Promise) {
+    fun start(context: Context, lang: String, online: Boolean, promise: (String, String?) -> Unit) {
         finish("STOPPED")
         pending = promise
         val local =
@@ -57,23 +70,37 @@ class Listener(private val emit: (Map<String, Any>) -> Unit) {
                     ?.takeIf { it.isNotBlank() }
             recognizer.setRecognitionListener(
                 object : RecognitionListener {
+                    private var talking = false
+                    private var lastWords = ""
                     override fun onReadyForSpeech(params: Bundle?) {}
 
-                    override fun onBeginningOfSpeech() {}
+                    override fun onBeginningOfSpeech() {
+                        if (active !== recognizer) return
+                        talking = true
+                        main.removeCallbacks(noSpeech)
+                    }
 
                     override fun onRmsChanged(rmsdB: Float) {
-                        if (active === recognizer)
-                            emit(mapOf("level" to ((rmsdB + 2) / 12).coerceIn(0f, 1f).toDouble()))
+                        if (active !== recognizer) return
+                        if (talking && rmsdB > 1f) voiceActivity()
+                        emit(mapOf("level" to ((rmsdB + 2) / 12).coerceIn(0f, 1f).toDouble()))
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) {}
 
                     override fun onEndOfSpeech() {
-                        if (active === recognizer) emit(mapOf("level" to 0.0))
+                        if (active !== recognizer) return
+                        talking = false
+                        main.removeCallbacks(silence)
+                        emit(mapOf("level" to 0.0))
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (active !== recognizer) return
                         val text = words(partialResults) ?: return
+                        if (text == lastWords) return
+                        lastWords = text
+                        if (talking) voiceActivity()
                         if (active === recognizer) emit(mapOf("text" to text))
                     }
 
@@ -98,6 +125,7 @@ class Listener(private val emit: (Map<String, Any>) -> Unit) {
                     }
                 }
             )
+            main.postDelayed(noSpeech, 10000)
             main.postDelayed(deadline, 30000)
             recognizer.startListening(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -107,6 +135,7 @@ class Listener(private val emit: (Map<String, Any>) -> Unit) {
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
                     )
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             )
         } catch (_: Exception) {

@@ -133,7 +133,8 @@ test("standalone first run, shortcuts, typed and voice commands, reminder review
   fireEvent.press(app.getByLabelText("Tap to speak"));
   expect(await app.findByText("I’m listening…")).toBeTruthy();
   act(() => useVoice.setState({ heard: "open insta", level: 0.8 }));
-  expect(app.getByText("open insta")).toBeTruthy();
+  // The compact notch and large transcript show the same words.
+  expect(app.getAllByText("open insta")).toHaveLength(2);
   await act(async () => finish("open instagram"));
   await waitFor(() =>
     expect(native.launch).toHaveBeenCalledWith("open_app", "instagram", "", 0),

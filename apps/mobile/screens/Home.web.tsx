@@ -8,6 +8,7 @@ import {
   day,
   night,
 } from "../components/Controls";
+import { VoiceNotch } from "../components/VoiceNotch";
 import { Stage, type Mood } from "../components/Stage";
 import { local, unsafe, type Language } from "../services/policy";
 import { quiet, useVoice } from "../services/voice";
@@ -154,12 +155,15 @@ export default function BrowserHome() {
       <View
         style={{ height: "100%", minHeight: 560, backgroundColor: colors.bg }}
       >
+        <View style={{ paddingTop: 12 }}>
+          <VoiceNotch mood={mood} language={lang} mic={speak} stop={reset} />
+        </View>
         <Stage
           mood={mood}
           status={
             idle
               ? "Browser preview"
-              : mood === "listening"
+              : mood === "listening" && !heard
                 ? "“" + example + "”"
                 : ""
           }

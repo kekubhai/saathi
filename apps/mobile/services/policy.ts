@@ -7,6 +7,7 @@ export const tools = [
   "read_screen",
   "scroll_down",
   "speak_text",
+  "answer",
   "stop_assistant",
   "ask_clarification",
   "request_confirmation",
@@ -96,6 +97,9 @@ export const phoneTools: Tool[] = [
 export const accessTools: Tool[] = ["go_back", "read_screen", "scroll_down"];
 export function policy(p: Plan, cloud: boolean) {
   if (!schema.safeParse(p).success) return "deny";
+  if (p.tool === "answer") {
+    return cloud && p.detail.trim() && !p.target && !p.at ? "allow" : "deny";
+  }
   if (cloud && accessTools.includes(p.tool)) return "deny";
   // Your own spoken words may open any installed app. A cloud plan may not.
   if (
