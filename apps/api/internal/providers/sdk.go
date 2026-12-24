@@ -19,6 +19,7 @@ type SDK struct {
 	Model    string `json:"model"`
 	Key      string `json:"key"`
 	NoStream bool   `json:"-"`
+	Vision   bool   `json:"-"`
 	BaseURL  string `json:"baseURL,omitempty"`
 }
 
@@ -87,6 +88,8 @@ func Settings() (SDK, error) {
 		return SDK{}, Missing
 	}
 	c.NoStream = os.Getenv("AI_STREAM") == "false"
+	// Screen images are off unless the operator picks a model that reads them.
+	c.Vision = os.Getenv("AI_VISION") == "true" && kind != "sarvam"
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("AI_BASE_URL")), "/")
 	if c.BaseURL == "" {
 		c.BaseURL = map[string]string{"openrouter": "https://openrouter.ai/api/v1", "sarvam": "https://api.sarvam.ai/v2"}[kind]

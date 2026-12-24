@@ -370,6 +370,8 @@ function Round({
 
 export type Chip = { icon: Icon; label: string; press: () => void };
 type Props = {
+  sessionActive?: boolean;
+  compact?: boolean;
   mood: Mood;
   reduce?: boolean;
   /** Small line: greeting when idle, progress when active. */
@@ -387,6 +389,8 @@ type Props = {
   children?: React.ReactNode;
 };
 export function Stage({
+  sessionActive = false,
+  compact = false,
   mood,
   reduce,
   status,
@@ -408,7 +412,7 @@ export function Stage({
   const size = Math.min(
     width * (active ? 0.74 : 0.56),
     height * (active ? 0.34 : 0.26),
-    320,
+    compact ? Math.min(155, height * 0.18) : 320,
   );
   return (
     <View style={{ flex: 1 }}>
@@ -520,8 +524,8 @@ export function Stage({
           <Round {...left} />
           <Round
             big
-            hot={mood === "listening"}
-            icon={active ? "stop" : "mic"}
+            hot={sessionActive || mood === "listening"}
+            icon={sessionActive || active ? "stop" : "mic"}
             label={micLabel}
             press={mic}
           />

@@ -13,6 +13,10 @@ export type Pending = {
   p: Plan;
   cloud: boolean;
   contact?: Contact;
+  /** More than one number matched. The user says or taps which one. */
+  candidates?: Contact[];
+  /** The AI saw a shared screen image, so its action needs a yes. */
+  seen?: boolean;
   places?: Place[];
   place?: Place;
   step:
@@ -34,7 +38,12 @@ export type SessionPhase =
   | "Confirm"
   | "Completed"
   | "Error";
+/** A continuous voice session, and what it shares. */
+export type LiveState = "connecting" | "live" | "app" | "screen" | "paused";
 type State = {
+  live?: LiveState;
+  /** The last action the AI proposed, so "no, the other one" makes sense. */
+  task?: string;
   phase: SessionPhase;
   partial: string;
   context: Exchange[];
@@ -78,6 +87,7 @@ export function resetSession(clear: boolean) {
     pending: undefined,
     spokenLanguage: undefined,
     context: [],
+    task: undefined,
     ...(clear ? { turns: [], notice: undefined } : {}),
   });
 }

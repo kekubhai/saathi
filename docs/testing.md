@@ -14,7 +14,7 @@ All device cases below are pending until run against a real installation. A mock
 | 4 Mummy alias | Resolve one selected contact, review number | Mock record |
 | 5 WhatsApp | Ask for body, open composer without sending | Mock dispatch |
 | 6 Uber | Confirm full address, verify pin and pickup by hand | Mock geocoder |
-| 7 Read aloud | Hold the external notch over an allowed screen, verify local voice and refusal on sensitive screens | Mock bridge |
+| 7 Read aloud | Say “read screen” over an allowed screen, verify local voice and refusal on sensitive screens | Mock bridge |
 | 8 Cancel | Stop during recognition, AI generation and geocoding. No later intent | Mock cancellation |
 | 9 Offline | Device voice with installed pack, typed settings with airplane mode | Mock network failure |
 | 10 Missing app | Clear installation guidance | Mock missing status |
@@ -35,11 +35,22 @@ In apps/mobile run `npm ci`, `npm run typecheck`, `npm test` and `npx expo expor
 ### Pending Android checks
 
 1. Test a cutout phone and a small display at large font sizes. Verify one centered notch, safe top inset, tap, hold, Stop and reduced motion. Check TalkBack and sensitive system dialogs.
-2. Test no accessibility permission, grant, revoke, locked device and screen rotation. Tapping above another app must bring Saathi forward before listening. The external overlay must never show transcripts.
+2. Test no accessibility permission, grant, revoke, locked device and screen rotation. The external overlay must never show transcripts.
 3. Exercise all three language settings, Hinglish, missing voices, microphone denial, silence, manual finish and backgrounding. Confirm the system recognizer asks before network-capable use.
 4. With a configured provider, ask two related questions. Check first-sentence latency and exact playback order. Stop mid-answer and confirm queued speech and context are discarded. Inspect requests for text only.
 5. Request an action outside the local grammar. Check review and cancellation, then explicit confirmation with disposable data. Keep calls, messages, bookings and purchases unfinished.
 
 ### Persistent notch acceptance on Android
 
-Enable the accessibility service and Show voice notch. Press Home, open another app and swipe Saathi out of Recents during a voice turn. Check that only one idle notch remains and audio stops. Tap it once and verify that the app opens and requests a single foreground turn. Lock and unlock without tapping. The notch should disappear and return without activating voice. Repeat after a service reconnect, then hide the notch and confirm it stays hidden through a reconnect. Check force-stop separately. Android may suspend the service until Saathi is reopened or the service is re-enabled.
+Allow display over other apps and show the floating button. Press Home, open another app and swipe Saathi out of Recents during a session. Check that audio stops and one idle button remains. Tap it and verify that the app opens and listens. Lock and unlock without tapping: the button should disappear and return without listening. Hide it and confirm it stays hidden.
+
+### Live voice acceptance on Android
+
+None of this has run on a phone yet.
+
+1. With the server and token set, tap the mic, agree and say three commands in a row without tapping. Repeat over another app from the floating button, on Android 12 and 14+.
+2. Let Saathi speak at full volume. It must not answer or interrupt itself. Then speak over it clearly and check that it stops.
+3. Say “download” and an app name, then say yes. Check that only that app's Install is pressed, and that a yes spoken during Saathi's question does nothing.
+4. Play a video: the button shows Paused. Tap it and check that listening returns.
+5. Check a fan, traffic and a second speaker, plus the daily limit message, airplane mode, the screen turning off and the ten-minute end.
+6. Say a contact name with one match, several matches and none. Leave Call and Send unpressed.

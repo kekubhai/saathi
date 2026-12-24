@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
   Alert,
+  PermissionsAndroid,
+  Platform,
   AppState,
   KeyboardAvoidingView,
   Pressable,
@@ -34,21 +36,28 @@ import {
   type Chip,
   type Mood,
 } from "../components/Stage";
+import { SessionControls } from "../components/SessionControls";
 import { VoiceNotch } from "../components/VoiceNotch";
 import { useVoice } from "../services/voice";
 import {
+  canLive,
   canUseCloud,
   config,
   db,
   native,
+  outdated,
   pref,
   useMemory,
+  type LiveMode,
 } from "../services/native";
 import {
   preferredLanguage,
   allowOnline,
   mic,
   notifyPermission,
+  liveChosen,
+  onLive,
+  startLive,
   openListed,
   playback,
   stop,
@@ -57,6 +66,7 @@ import {
   useAssistant,
   words,
 } from "../services/assistant";
+import { contactLabel } from "../services/contacts";
 import { unsafe } from "../services/policy";
 import { sarvam } from "../services/sarvam";
 
@@ -69,7 +79,9 @@ const headerButton = {
 } as const;
 const sections = ["Family", "Reminders", "Memory", "Settings"] as const;
 const disclosure =
-  "Android calls this an Accessibility service. It lets Saathi show a button over other apps, see which app is open, read supported screens aloud, scroll or go back when you ask, and press Install in Play Store for a free app you name after you say yes. Screen content is not saved or shared. You can turn it off at any time.";
+  "Android calls this an Accessibility service. It lets Saathi press Install in Play Store for a free app you name, after you say yes. It can also read a supported screen aloud, scroll or go back when you ask. To do that it can see which app is open and the text on screen. Nothing on screen is saved or shared. You can turn it off at any time.";
+const overlayInfo =
+  "Android will ask to let Saathi display over other apps. This shows one small button on top of other apps while your phone is unlocked. It cannot read your screen. Tap it to talk, tap again to stop, or hold it to hide it. You can turn it off at any time.";
 type Page = "Home" | (typeof sections)[number];
 function attempt(fn: () => Promise<unknown>) {
   void fn().catch(() =>
@@ -87,8 +99,17 @@ function ask(title: string, body: string, fn: () => Promise<unknown>) {
 }
 export default function Home() {
   const { prefs: p, contacts, places, history, reminders } = useMemory();
-  const { phase, pending, turns, notice, offer, speaking, partial, apps } =
-    useAssistant();
+  const {
+    phase,
+    pending,
+    turns,
+    notice,
+    offer,
+    speaking,
+    partial,
+    apps,
+    live,
+  } = useAssistant();
   const heard = useVoice((s) => s.heard);
   const [page, go] = useState<Page>("Home");
   const [ready, loaded] = useState(false);
@@ -99,7 +120,10 @@ export default function Home() {
   const [alias, setAlias] = useState("");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
-  const [bubble, setBubble] = useState(false);
+  const [notch, setNotch] = useState(false);
+  const [readContacts, setReadContacts] = useState(false);
+  const [sharing, selectSharing] = useState<LiveMode>("voice");
+  const listen = React.useRef<() => void>(() => void mic());
   const [connected, setConnected] = useState(false);
   const mode = useColorScheme();
   const c =
@@ -118,27 +142,107 @@ export default function Home() {
     enabled: online,
   });
   const welcome = !p.setup;
-  const bubbleReady = connected && bubble;
-  async function setUpNotch() {
-    if (connected) {
-      await native.bubble(true, preferredLanguage(), p.reduce === "on");
-      setBubble(true);
+  // Listen continuously only when the server can turn speech into text.
+  const liveReady =
+    canLive && online && !!server.data?.speech && !server.isError;
+  const canShare =
+    liveReady && !!server.data?.vision && Number(Platform.Version) >= 34;
+  async function showNotch() {
+    if (!(await notifyPermission())) {
+      Alert.alert(
+        "Notifications are off",
+        "Allow notifications so the button always has a visible Stop.",
+      );
       return;
     }
-    await pref("notch", "wanted");
-    await native.launch("access", "", "", 0);
-  }
-  function save(key: string, value: string) {
-    if (["language", "cloud", "online", "sarvam"].includes(key)) stop(true);
-    if (connected && bubble && (key === "language" || key === "reduce")) {
-      attempt(() =>
-        native.bubble(
-          true,
-          key === "language" ? value : preferredLanguage(),
-          (key === "reduce" ? value : p.reduce) === "on",
-        ),
-      );
+    if (!native.canOverlay()) {
+      await pref("notch", "wanted");
+      await native.launch("overlay", "", "", 0);
+      return;
     }
+    await native.setNotch(true, p.reduce === "on");
+    setNotch(true);
+    await pref("notch", "on");
+  }
+  async function hideNotch() {
+    await native.setNotch(false, true);
+    setNotch(false);
+    await pref("notch", "later");
+  }
+  async function allowContacts() {
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.READ_CONTACTS,
+    );
+    setReadContacts(result === "granted");
+    if (result === "never_ask_again")
+      await native.launch("permissions", "", "", 0);
+    const waiting = useAssistant.getState().pending;
+    if (result === "granted" && waiting?.step === "contact" && waiting.p.target)
+      await submit(waiting.p.target);
+  }
+  async function begin(mode: LiveMode) {
+    const granted =
+      (await notifyPermission()) &&
+      (await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      )) === "granted";
+    if (!granted) {
+      Alert.alert("Allow notifications and the microphone to start.");
+      return;
+    }
+    navigate("Home");
+    try {
+      await startLive(mode);
+    } catch {
+      // Live voice is unavailable, so take one command instead.
+      await mic();
+    }
+  }
+  function startVoice(mode: LiveMode) {
+    if (native.isLive()) return;
+    if (mode === "voice" && liveChosen()) {
+      attempt(() => begin(mode));
+      return;
+    }
+    ask(
+      mode === "screen"
+        ? "Share your whole screen?"
+        : mode === "app"
+          ? "Share one app?"
+          : words("Keep listening?", "सुनता रहूँ?", "শুনতে থাকব?"),
+      (mode === "screen"
+        ? "Each request can send a picture of whatever is on your screen to your AI provider, including notifications and private messages. Avoid passwords and banking. "
+        : mode === "app"
+          ? "Choose one app in Android, come back to Saathi once, then open that app. Each request can send a picture of that app to your AI provider. "
+          : "") +
+        words(
+          "I will listen for up to 10 minutes, also while you use other apps. When you speak, that recording goes to your server and Sarvam to become text. Silence is not sent. Tap my button or say “stop listening” to end.",
+          "मैं 10 मिनट तक सुनूँगा, दूसरे ऐप में भी। आपकी आवाज़ आपके सर्वर और सर्वम को जाएगी। रोकने के लिए मेरा बटन दबाएँ या “रुको” कहें।",
+          "আমি ১০ মিনিট পর্যন্ত শুনব, অন্য অ্যাপেও। আপনার কথা আপনার সার্ভার আর সর্বমে যাবে। থামাতে আমার বোতাম চাপুন বা “বন্ধ করো” বলুন।",
+        ),
+      async () => {
+        if (mode === "voice") await pref("live", "on");
+        await begin(mode);
+      },
+    );
+  }
+  function talkNow() {
+    if (live) attempt(() => native.endLive());
+    else if (liveReady && p.live !== "off") startVoice("voice");
+    else void mic();
+  }
+  listen.current = () => {
+    // Read saved choices directly. This can run before the first render has them.
+    if (liveChosen() || (liveReady && p.live !== "off")) startVoice("voice");
+    else void mic();
+  };
+  function save(key: string, value: string) {
+    if (["language", "cloud", "online", "sarvam", "live"].includes(key)) {
+      if (native.isLive()) attempt(() => native.endLive());
+      stop(true);
+    }
+    if (notch && key === "reduce")
+      attempt(() => native.setNotch(true, value === "on"));
     attempt(() => pref(key, value));
   }
   function navigate(to: Page) {
@@ -152,32 +256,39 @@ export default function Home() {
   useEffect(() => {
     function refresh() {
       setConnected(native.connected());
-      setBubble(native.enabled());
+      setReadContacts(native.canReadContacts());
+      setNotch(native.notchRunning());
       attempt(async () => {
         await db();
         loaded(true);
-        // The user asked for the notch and has now turned the service on.
+        // The user asked for the button and has allowed it, or the phone restarted.
         const saved = useMemory.getState().prefs;
-        if (saved.notch === "wanted" && native.connected()) {
-          await native.bubble(true, preferredLanguage(), saved.reduce === "on");
-          setBubble(true);
-          await pref("notch", "done");
-        }
+        if (
+          ["wanted", "on"].includes(saved.notch ?? "") &&
+          native.canOverlay() &&
+          !native.notchRunning()
+        )
+          try {
+            await native.setNotch(true, saved.reduce === "on");
+            setNotch(true);
+            if (saved.notch !== "on") await pref("notch", "on");
+          } catch {
+            // Notifications are off. The setup card stays on screen.
+          }
         if (
           AppState.currentState === "active" &&
           useMemory.getState().prefs.setup &&
-          native.takeTap?.()
+          native.takeTap()
         ) {
           navigate("Home");
-          expand(true);
-          void mic();
+          listen.current();
         }
       });
     }
     refresh();
     const a = AppState.addEventListener("change", (s) => {
       if (s !== "active") return;
-      if (useAssistant.getState().launched) stop(true);
+      if (useAssistant.getState().launched && !native.isLive()) stop(true);
       refresh();
     });
     const focus = AppState.addEventListener("focus", refresh);
@@ -186,6 +297,7 @@ export default function Home() {
         e.text === undefined ? { level: e.level ?? 0 } : { heard: e.text },
       ),
     );
+    const session = native.addListener("live", onLive);
     const b = native.addListener("command", (e) => {
       if (e.action === "stop") stop();
       else if (e.action === "talk") {
@@ -195,6 +307,7 @@ export default function Home() {
     return () => {
       a.remove();
       focus.remove();
+      session.remove();
       b.remove();
       v.remove();
     };
@@ -320,6 +433,21 @@ export default function Home() {
       {sarvam() && server.data?.speech === false && (
         <Label bold>Sarvam is not set up on the server</Label>
       )}
+      {canLive && (
+        <>
+          <Label bold>When you tap the mic</Label>
+          {choose(
+            "live",
+            { on: "Keep listening", off: "One command at a time" },
+            "on",
+          )}
+          <Label muted>
+            Keep listening lasts up to 10 minutes and works over other apps.
+            When you speak, that recording goes to your server and Sarvam.
+            Silence is not sent. Each sentence counts towards your daily limit.
+          </Label>
+        </>
+      )}
       <Label muted>
         Offline speech needs an installed language pack. The optional phone
         speech service may send audio to its provider.
@@ -371,6 +499,7 @@ export default function Home() {
             ? "idle"
             : "done";
   const idle = mood === "idle";
+  const listening = !!live && live !== "connecting" && live !== "paused";
   const active = mood === "listening" || mood === "thinking";
   const upcoming = reminders.filter((r) => r.status === "scheduled");
   const languageButtons = choose(
@@ -395,6 +524,8 @@ export default function Home() {
   const home = (
     <Stage
       mood={mood}
+      sessionActive={!!live}
+      compact={!!live}
       conversation={
         expanded &&
         page === "Home" &&
@@ -473,34 +604,48 @@ export default function Home() {
       }
       reduce={p.reduce === "on"}
       status={
-        idle
-          ? words("Hello", "नमस्ते", "নমস্কার") + (p.name ? ", " + p.name : "")
-          : mood === "listening"
-            ? heard
-              ? words("Listening", "सुन रहा हूँ", "শুনছি")
-              : words(
-                  "Say “Open WhatsApp”",
-                  "कहें “व्हाट्सएप खोलो”",
-                  "বলুন “ইউটিউব খোলো”",
-                )
-            : mood === "thinking"
-              ? speaking
-                ? words("Speaking…", "बोल रहा हूँ", "বলছি")
-                : words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
-              : ""
+        idle && live
+          ? words(
+              "Say “Open WhatsApp”",
+              "कहें “व्हाट्सएप खोलो”",
+              "বলুন “ইউটিউব খোলো”",
+            )
+          : idle
+            ? words("Hello", "नमस्ते", "নমস্কার") + (p.name ? ", " + p.name : "")
+            : mood === "listening"
+              ? heard
+                ? words("Listening", "सुन रहा हूँ", "শুনছি")
+                : words(
+                    "Say “Open WhatsApp”",
+                    "कहें “व्हाट्सएप खोलो”",
+                    "বলুন “ইউটিউব খোলো”",
+                  )
+              : mood === "thinking"
+                ? speaking
+                  ? words("Speaking…", "बोल रहा हूँ", "বলছি")
+                  : words("Working on it…", "समझ रहा हूँ…", "বুঝছি…")
+                : ""
       }
       title={
-        idle
-          ? words("What can I do for you?", "आज क्या करना है?", "আজ কী করতে হবে?")
-          : mood === "listening"
-            ? heard || listenText
-            : mood === "thinking"
-              ? partial || heard || said || "…"
-              : (answer ?? "")
+        idle && live
+          ? listening
+            ? listenText
+            : words("One moment…", "एक पल…", "একটু…")
+          : idle
+            ? words(
+                "What can I do for you?",
+                "आज क्या करना है?",
+                "আজ কী করতে হবে?",
+              )
+            : mood === "listening"
+              ? heard || listenText
+              : mood === "thinking"
+                ? partial || heard || said || "…"
+                : (answer ?? "")
       }
       said={mood === "done" || mood === "error" ? said : undefined}
       chips={
-        idle && !panel
+        idle && !panel && !live
           ? [
               ["logo-whatsapp", "WhatsApp", "Open WhatsApp"],
               ["logo-youtube", "YouTube", "Open YouTube"],
@@ -519,20 +664,24 @@ export default function Home() {
           : undefined
       }
       micLabel={
-        mood === "listening"
-          ? words(
-              "Listening. Tap to finish",
-              "सुन रहा हूँ। रोकने के लिए दबाएँ",
-              "শুনছি। শেষ করতে চাপুন",
-            )
-          : mood === "thinking"
-            ? words("Stop", "रोकें", "থামুন")
-            : words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন")
+        live
+          ? words("Stop listening", "सुनना बंद करें", "শোনা বন্ধ করুন")
+          : mood === "listening"
+            ? words(
+                "Listening. Tap to finish",
+                "सुन रहा हूँ। रोकने के लिए दबाएँ",
+                "শুনছি। শেষ করতে চাপুন",
+              )
+            : mood === "thinking"
+              ? words("Stop", "रोकें", "থামুন")
+              : words("Tap to speak", "बोलने के लिए दबाएँ", "বলতে চাপুন")
       }
       mic={() => {
         show(null);
-        if (mood === "thinking") stop();
-        else void mic();
+        if (live) talkNow();
+        else if (mood === "thinking") stop();
+        else if (mood === "listening") void mic();
+        else talkNow();
       }}
       left={
         idle
@@ -567,6 +716,15 @@ export default function Home() {
       }
     >
       {notice && <Label muted>{notice}</Label>}
+      {(live || (idle && canShare && !panel)) && (
+        <SessionControls
+          live={live}
+          mode={sharing}
+          choose={selectSharing}
+          start={() => startVoice(sharing)}
+          end={() => attempt(() => native.endLive())}
+        />
+      )}
       {cloud && server.data?.mock && (
         <Label muted size={15}>
           Demo mode · Local commands work. AI answers are off.
@@ -588,7 +746,7 @@ export default function Home() {
           />
         </View>
       )}
-      {idle && !panel && !bubbleReady && p.notch !== "later" && (
+      {idle && !panel && !live && !notch && p.notch !== "later" && (
         <View style={[st.sheet, { backgroundColor: c.paper }]}>
           <Label bold>
             {words(
@@ -599,7 +757,7 @@ export default function Home() {
           </Label>
           <Label muted size={16}>
             {words(
-              "Add a floating button that stays on top of other apps. On the next screen, find Saathi and turn it on.",
+              "Add a small button that stays on top of other apps. On the next screen, find Saathi and allow it.",
               "एक बटन जोड़ें जो दूसरे ऐप के ऊपर दिखेगा। अगली स्क्रीन पर साथी ढूँढकर चालू करें।",
               "অন্য অ্যাপের উপরে থাকবে এমন একটি বোতাম যোগ করুন। পরের স্ক্রিনে সাথী খুঁজে চালু করুন।",
             )}
@@ -609,7 +767,7 @@ export default function Home() {
               primary
               label={words("Turn on", "चालू करें", "চালু করুন")}
               press={() =>
-                ask("Turn on the floating button?", disclosure, setUpNotch)
+                ask("Turn on the floating button?", overlayInfo, showNotch)
               }
             />
             <Button
@@ -676,6 +834,27 @@ export default function Home() {
             press={() => void submit("Choose destination", v)}
           />
         ))}
+      {pending?.step === "contact" &&
+        pending.candidates?.map((person, i, list) => (
+          <Button
+            key={i}
+            label={i + 1 + ". " + contactLabel(person, list)}
+            press={() => {
+              if (useAssistant.getState().pending === pending)
+                void submit("Choose contact", undefined, person);
+            }}
+          />
+        ))}
+      {pending?.step === "contact" && !readContacts && (
+        <Button
+          label={words(
+            "Allow Contacts",
+            "कॉन्टैक्ट की अनुमति दें",
+            "কন্ট্যাক্টের অনুমতি দিন",
+          )}
+          press={() => attempt(allowContacts)}
+        />
+      )}
       {pending?.step === "contact" && (
         <Button
           primary
@@ -845,49 +1024,40 @@ export default function Home() {
         { auto: "System", light: "Light", dark: "Dark" },
         "auto",
       )}
-      <Label bold>
-        Optional accessibility · {connected ? "Connected" : "Off"}
-      </Label>
+      <Label bold>Floating button · {notch ? "On" : "Off"}</Label>
       <Label muted>
-        The service can inspect accessible text and controls, identify the
-        current app and show a voice notch. It reads supported screens aloud
-        locally and can scroll or go back when asked. In Play Store it can press
-        Install for a free app you name, after you say yes. No screen content is
-        saved or shared. Disable the service in Android Accessibility at any
-        time.
+        A small button on top of other apps while your phone is unlocked. Tap it
+        to talk without leaving the app, tap again to stop, or hold it to hide
+        it. It cannot read your screen.
       </Label>
       <Button
-        label={connected ? "Manage or disable service" : "Accessibility setup"}
+        label={notch ? "Hide floating button" : "Show floating button"}
         press={() =>
-          ask(
-            "Open Android Accessibility?",
-            disclosure,
-            connected ? () => native.launch("access", "", "", 0) : setUpNotch,
+          notch
+            ? attempt(hideNotch)
+            : native.canOverlay()
+              ? attempt(showNotch)
+              : ask("Turn on the floating button?", overlayInfo, showNotch)
+        }
+      />
+      <Label bold>Contacts · {readContacts ? "On" : "Off"}</Label>
+      <Label muted>
+        Lets Saathi find a number when you say a name. Names are matched on this
+        phone. Your contact list is never uploaded.
+      </Label>
+      {!readContacts && (
+        <Button label="Allow Contacts" press={() => attempt(allowContacts)} />
+      )}
+      <Label bold>Let Saathi press Install · {connected ? "On" : "Off"}</Label>
+      <Label muted>Optional. {disclosure}</Label>
+      <Button
+        label={connected ? "Manage or turn off" : "Turn on in Accessibility"}
+        press={() =>
+          ask("Open Android Accessibility?", disclosure, () =>
+            native.launch("access", "", "", 0),
           )
         }
       />
-      {connected && (
-        <Button
-          label={bubble ? "Hide voice notch" : "Show voice notch"}
-          press={() =>
-            attempt(async () => {
-              await native.bubble(
-                !bubble,
-                preferredLanguage(),
-                p.reduce === "on",
-              );
-              setBubble(!bubble);
-            })
-          }
-        />
-      )}
-      <Label muted>
-        The notch stays on your Home screen and above other apps when you swipe
-        Saathi away. It hides while your phone is locked. Tap it to speak
-        without leaving the app you are in. Other sound pauses while I listen.
-        The microphone is used only after a tap. If Saathi was closed, the tap
-        opens it first. Hold for Read aloud, Open Saathi, Stop or Hide.
-      </Label>
       <Button
         label="Manage app permissions"
         press={() => attempt(() => native.launch("permissions", "", "", 0))}
@@ -922,11 +1092,9 @@ export default function Home() {
             "This removes reminders, saved details, preferences, history and your server token.",
             async () => {
               stop(true);
-              await native.bubble(
-                false,
-                preferredLanguage(),
-                p.reduce === "on",
-              );
+              if (native.isLive()) await native.endLive();
+              await native.setNotch(false, true);
+              setNotch(false);
               await SecureStore.deleteItemAsync("token");
               await db("wipe");
               write("");
@@ -940,6 +1108,12 @@ export default function Home() {
       </Label>
     </>
   );
+  if (outdated)
+    return (
+      <SafeAreaView style={{ flex: 1, padding: 24, backgroundColor: c.bg }}>
+        <Label bold>Install the newest Saathi app to continue.</Label>
+      </SafeAreaView>
+    );
   return (
     <Theme.Provider value={c}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
@@ -960,7 +1134,7 @@ export default function Home() {
                   accessibilityRole="button"
                   accessibilityLabel="Assistant settings"
                   onPress={() => {
-                    stop();
+                    if (!live) stop();
                     navigate("Settings");
                   }}
                   style={headerButton}
@@ -977,9 +1151,11 @@ export default function Home() {
                   mic={() => {
                     show(null);
                     expand(true);
-                    void mic();
+                    if (mood === "listening") void mic();
+                    else talkNow();
                   }}
                   stop={() => {
+                    if (live) attempt(() => native.endLive());
                     stop();
                     expand(false);
                   }}

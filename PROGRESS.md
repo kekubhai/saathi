@@ -128,3 +128,13 @@ The final instructions were checked with 28 live requests in English, Hindi and 
 A release APK (arm64) built from this branch before the server-only AI change contains the server address and no access token. It is signed with the debug key and has not been installed on a phone.
 
 Deploy from apps/api with `npx vercel@latest deploy --prod`. For the APK set EXPO_PUBLIC_API_URL to the address above and clear Metro's cache before the release build. Then save the access token in the app's settings.
+
+## Both versions combined · 24 December
+
+Pull request #4 and the "voice anywhere" branch are now one version. From the pull request: continuous listening, the floating button without Accessibility, optional screen sharing and contact matching. From the branch: Play Store install after a yes, the app list, local commands and Sarvam or any other AI key. Live voice was rewritten to detect speech on the phone and use the existing transcription route, so it needs no OpenAI key. The pull request's EAS account and in-app server address setting were left out.
+
+Opening apps, searches, the dialer and message drafts no longer asks first. Reminders, alarms, calendar, rides and Install still need a yes.
+
+Checks run: 93 Jest tests, TypeScript, 20 Kotlin tests with a full compile of the native module, Go tests and vet, six Node tests, an Android bundle export and a clean prebuild. Run a clean prebuild before the next APK, because an old generated android folder removes the floating button permission.
+
+**Not tested:** any phone. No APK has been built from this version and the live server has not been updated. Each spoken turn, AI request and Sarvam reply counts towards the 100 requests a day, so continuous listening can use it up quickly.

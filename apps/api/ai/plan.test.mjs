@@ -136,3 +136,30 @@ test("an action on its own is proposed", async (t) => {
   assert.equal(plan.target, "maps");
   assert.equal(spoken, "");
 });
+
+test("a shared screen image is sent as an image, never inside the text", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const content = body.messages.at(-1).content;
+    assert.deepEqual(
+      content.map((part) => part.type),
+      ["text", "image_url"],
+    );
+    assert.ok(!content[0].text.includes("/9j/"));
+    return Response.json({
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: JSON.stringify(plan) },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+  });
+  const result = await interpret(
+    { ...config, provider: "openrouter", baseURL: "https://example.invalid" },
+    { ...input, frame: "/9j/4AAQ" },
+  );
+  assert.equal(result.plan.tool, "answer");
+});

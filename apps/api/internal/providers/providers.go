@@ -20,6 +20,9 @@ type Exchange struct {
 	Answer   string `json:"answer"`
 }
 type Request struct {
+	// Frame is an optional JPEG the user chose to share. Task is the last proposal.
+	Frame    []byte     `json:"frame,omitempty"`
+	Task     string     `json:"task,omitempty"`
 	History  []Exchange `json:"history,omitempty"`
 	Text     string     `json:"text"`
 	Language string     `json:"language"`

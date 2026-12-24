@@ -1,8 +1,10 @@
 import { AppState, PermissionsAndroid } from "react-native";
-import { api, native, useMemory } from "../services/native";
+import * as SecureStore from "expo-secure-store";
+import { api, endpoint, native, server, useMemory } from "../services/native";
 import {
   findApp,
   mic,
+  onLive,
   openListed,
   stop,
   submit,
@@ -25,8 +27,15 @@ jest.mock("expo-modules-core", () => ({
     installed: jest.fn(),
     front: jest.fn(async () => {}),
     wait: (ms: number) => new Promise((r) => setTimeout(r, ms)),
-    connected: () => true,
-    enabled: jest.fn(() => false),
+    connected: jest.fn(() => true),
+    startLive: jest.fn(async () => {}),
+    endLive: jest.fn(async () => {}),
+    isLive: jest.fn(() => false),
+    liveListening: jest.fn(() => true),
+    liveFrame: jest.fn(async () => null),
+    guide: jest.fn(),
+    canReadContacts: jest.fn(() => false),
+    findContacts: jest.fn(async () => []),
     install: jest.fn(),
     visible: jest.fn(async () => false),
     assist: jest.fn(),
@@ -34,15 +43,19 @@ jest.mock("expo-modules-core", () => ({
     local: jest.fn(),
   }),
 }));
-jest.mock("expo-secure-store", () => ({}));
+jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn() }));
 jest.mock("../services/native", () => ({
   ...jest.requireActual("../services/native"),
   api: jest.fn(),
   canUseCloud: true,
+  canLive: true,
 }));
 const launch = jest.mocked(native.launch);
 const state = useAssistant.getState;
 const last = () => state().turns.at(-1)?.text;
+/** One turn heard during continuous listening. */
+const say = (text: string, overlap = false) =>
+  submit(text, undefined, undefined, undefined, { overlap });
 beforeEach(() => {
   stop(true);
   jest.clearAllMocks();
@@ -76,12 +89,12 @@ test.each([
     target: "whatsapp",
   });
 });
-test("any installed app opens from speech, never from a cloud plan", () => {
+test("any installed app opens by name only", () => {
   const p = local("open instagram", "en-IN")!;
   expect(p).toMatchObject({ tool: "open_app", target: "instagram" });
   expect(policy(p, false)).toBe("allow");
-  expect(policy(p, true)).toBe("deny");
-  expect(policy({ ...p, target: "com/evil;x" }, false)).toBe("deny");
+  expect(policy(p, true)).toBe("allow");
+  expect(policy({ ...p, target: "com/evil;x" }, true)).toBe("deny");
 });
 test.each([
   ["open playstore and download subway surfer", "subway surfer"],
@@ -106,10 +119,8 @@ test("Play Store itself, and the user still taps Install", async () => {
       tool: "open_app",
       target: "playstore",
     });
-  await submit("download subway surfers");
-  expect(last()).toMatch(/then tap Install/);
   const p = local("download subway surfers", "en-IN")!;
-  expect(policy(p, true)).toBe("confirm");
+  expect(policy(p, true)).toBe("allow");
   expect(policy({ ...p, target: "" }, false)).toBe("clarify");
 });
 test("two requests in one sentence are not one app name", () => {
@@ -169,75 +180,209 @@ describe("speaking over another app", () => {
   const was = AppState.currentState;
   beforeEach(() => {
     AppState.currentState = "background";
-    jest.spyOn(PermissionsAndroid, "request").mockResolvedValue("granted");
   });
   afterEach(() => {
     AppState.currentState = was;
+    jest.mocked(native.connected).mockReturnValue(true);
   });
   test("acts there without opening Saathi", async () => {
-    jest.mocked(native.recognize).mockResolvedValueOnce("read screen");
     jest.mocked(native.assist).mockResolvedValueOnce("Requested");
-    await talk();
+    await say("read screen");
     expect(native.assist).toHaveBeenCalledWith("read_screen", "en-IN");
     expect(native.leave).not.toHaveBeenCalled();
-    expect(native.front).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
   });
   test("installs only after the store opens and the user says yes", async () => {
-    jest.mocked(native.enabled).mockReturnValue(true);
     const press = jest.mocked(native.install);
     for (const answer of ["yes", "install it", "इंस्टॉल करो"]) {
       press.mockReset().mockResolvedValue("Subway Surfers");
-      await submit("open play store and download subway surfers");
+      await say("open play store and download subway surfers");
       expect(launch).toHaveBeenCalledWith(
         "install_app",
         "subway surfers",
         "",
         0,
       );
+      expect(last()).toMatch(/Shall I install it/);
+      expect(native.guide).toHaveBeenLastCalledWith("install");
       expect(press).not.toHaveBeenCalled();
-      jest.mocked(native.recognize).mockResolvedValueOnce(answer);
-      await talk();
+      await say(answer);
       expect(press).toHaveBeenCalledTimes(1);
       expect(press).toHaveBeenCalledWith("subway surfers");
       expect(last()).toMatch(/pressed Install for Subway Surfers/);
-      await submit("yes").catch(() => {});
+      jest.mocked(api).mockRejectedValueOnce(Error("offline"));
+      await say("yes");
       expect(press).toHaveBeenCalledTimes(1);
     }
     press.mockReset();
-    await submit("download subway surfers");
-    await submit("no");
+    await say("download subway surfers");
+    await say("no");
     expect(state().pending).toBeUndefined();
     expect(press).not.toHaveBeenCalled();
-    jest.mocked(native.enabled).mockReturnValue(false);
+  });
+  test("Saathi hearing itself never approves or repeats anything", async () => {
+    await say("download subway surfers");
+    for (const echo of ["yes", "install it", last()!, "shall I install it"])
+      await say(echo, true);
+    expect(native.install).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(state().pending?.step).toBe("install");
+    jest.mocked(native.install).mockResolvedValue("Subway Surfers");
+    await say("yes");
+    expect(native.install).toHaveBeenCalledTimes(1);
   });
   test("says so when there is no clear free Install button", async () => {
-    jest.mocked(native.enabled).mockReturnValue(true);
     jest.mocked(native.install).mockResolvedValue("");
     await submit("download subway surfers");
     await submit("yes");
     expect(last()).toMatch(/can’t see a free Install button/);
     expect(state().pending?.step).toBe("install");
-    jest.mocked(native.enabled).mockReturnValue(false);
   });
-  test("a blocked microphone opens Saathi to listen", async () => {
-    jest
-      .mocked(native.recognize)
-      .mockRejectedValueOnce(Object.assign(Error(), { code: "SERVICE" }));
-    await talk();
-    expect(native.front).toHaveBeenCalledWith(true);
-    expect(state().phase).toBe("Idle");
+  test("without the optional service, the user taps Install", async () => {
+    jest.mocked(native.connected).mockReturnValue(false);
+    await say("download subway surfers");
+    expect(last()).toMatch(/then tap Install/);
+    expect(native.guide).toHaveBeenLastCalledWith("store");
+    expect(state().pending).toBeUndefined();
   });
   test("opens Saathi for the app list and for picking a number", async () => {
     jest.mocked(native.installed).mockResolvedValue(phoneApps);
-    jest.mocked(native.recognize).mockResolvedValueOnce("show my apps");
-    await talk();
-    expect(native.front).toHaveBeenCalledWith(false);
+    await say("show my apps");
+    expect(launch).toHaveBeenCalledWith("front", "", "", 0);
     expect(state().apps).toHaveLength(3);
-    jest.mocked(native.front).mockClear();
-    jest.mocked(native.recognize).mockResolvedValueOnce("call papa");
+    launch.mockClear();
+    await say("call papa");
+    expect(launch.mock.calls).toEqual([["front", "", "", 0]]);
+    expect(native.guide).toHaveBeenLastCalledWith("permission");
+  });
+});
+describe("continuous listening", () => {
+  const token = "t".repeat(32);
+  const event = (action: string, text = "") =>
+    onLive({ action, text, language: "en-IN", overlap: false });
+  beforeEach(() => {
+    jest.mocked(SecureStore.getItemAsync).mockResolvedValue(token);
+    useMemory.setState({ prefs: { cloud: "on", live: "on" } });
+  });
+  test("a tap on the button starts it in place and keeps the waiting question", async () => {
+    await submit("remind me in 5 minutes to drink water");
     await talk();
-    expect(native.front).toHaveBeenCalledWith(false);
+    expect(native.startLive).toHaveBeenCalledWith(
+      endpoint,
+      token,
+      "en-IN",
+      "voice",
+    );
+    expect(native.front).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ live: "connecting", phase: "Confirm" });
+    expect(state().pending?.p.tool).toBe("create_reminder");
+  });
+  test("without consent, or when Android refuses, Saathi opens to listen", async () => {
+    useMemory.setState({ prefs: { cloud: "on" } });
+    await talk();
+    expect(native.startLive).not.toHaveBeenCalled();
+    expect(native.front).toHaveBeenCalledTimes(1);
+    useMemory.setState({ prefs: { cloud: "on", live: "on" } });
+    jest.mocked(native.startLive).mockRejectedValueOnce(Error("blocked"));
+    await talk();
+    expect(native.front).toHaveBeenCalledTimes(2);
+    expect(state().live).toBeUndefined();
+  });
+  test("speech over a reply silences it, and failures are explained", async () => {
+    await submit("remind me in 5 minutes to drink water");
+    jest.mocked(native.stop).mockClear();
+    event("interrupt");
+    expect(native.stop).toHaveBeenCalled();
+    expect(state()).toMatchObject({ speaking: false, phase: "Confirm" });
+    event("live", "Listening");
+    expect(state().live).toBe("live");
+    event("speechError", "limit");
+    event("ended");
+    expect(state().live).toBeUndefined();
+    expect(last()).toMatch(/voice limit/);
+  });
+  test("cancel drops the task, stop ends the session", async () => {
+    await say("remind me in 5 minutes to drink water");
+    await say("cancel");
+    expect(state().pending).toBeUndefined();
+    expect(native.endLive).not.toHaveBeenCalled();
+    await say("Stop listening.");
+    expect(native.endLive).toHaveBeenCalledTimes(1);
+  });
+  test("words that arrive after listening stopped are dropped", async () => {
+    jest.mocked(native.liveListening).mockReturnValueOnce(false);
+    await say("open youtube");
     expect(launch).not.toHaveBeenCalled();
+  });
+  test("a shared image goes only to a server that takes it, and its actions need a yes", async () => {
+    const plan = local("play old hindi songs", "en-IN");
+    jest.mocked(api).mockResolvedValue({ mock: false, plan });
+    jest.mocked(native.liveFrame).mockResolvedValue("frame");
+    await say("find that song");
+    expect(jest.mocked(api).mock.calls[0]![3]).not.toHaveProperty("frame");
+    expect(jest.mocked(api).mock.calls[0]![3]).not.toHaveProperty("task");
+    expect(launch).toHaveBeenCalledTimes(1);
+    server.vision = true;
+    await say("find that song");
+    server.vision = undefined;
+    expect(jest.mocked(api).mock.calls[1]![3]).toMatchObject({
+      frame: "frame",
+      task: "search_youtube old hindi songs",
+    });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(state().pending?.step).toBe("confirm");
+    await say("yes");
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+});
+describe("contacts on the phone", () => {
+  const people = [
+    { name: "Anirban Sen", value: "+919999990111" },
+    { name: "Anirban Das", value: "+919999990222" },
+  ];
+  const find = jest.mocked(native.findContacts);
+  beforeEach(() => {
+    jest.mocked(native.canReadContacts).mockReturnValue(true);
+  });
+  afterEach(() => {
+    jest.mocked(native.canReadContacts).mockReturnValue(false);
+  });
+  test("one match prepares the draft and leaves Send to the user", async () => {
+    find.mockResolvedValueOnce([people[0]!]);
+    await say("Send a WhatsApp message to Anirban saying Reached home");
+    expect(launch).toHaveBeenCalledWith(
+      "draft_whatsapp_message",
+      people[0]!.value,
+      "Reached home",
+      0,
+    );
+    expect(last()).toMatch(/tap Send/);
+    expect(native.guide).toHaveBeenLastCalledWith("send");
+    expect(api).not.toHaveBeenCalled();
+  });
+  test.each(["the second one", "2", "Anirban Das", "Das", "दूसरा"])(
+    "two matches are settled by voice: %s",
+    async (choice) => {
+      find.mockResolvedValueOnce(people);
+      await say("call anirban");
+      expect(last()).toMatch(/1\. Anirban Sen.*2\. Anirban Das/);
+      expect(last()).not.toContain(people[0]!.value);
+      await say("yes");
+      expect(launch).not.toHaveBeenCalled();
+      await say(choice);
+      expect(launch.mock.calls).toEqual([
+        ["open_dialer", people[1]!.value, "", 0],
+      ]);
+      expect(api).not.toHaveBeenCalled();
+    },
+  );
+  test("a misheard name can be corrected", async () => {
+    find.mockResolvedValueOnce([]).mockResolvedValueOnce([people[0]!]);
+    await say("call anibn");
+    expect(last()).toMatch(/full name/);
+    await say("Anirban Sen");
+    expect(launch).toHaveBeenCalledWith("open_dialer", people[0]!.value, "", 0);
   });
 });
 test("everyday phrasing", () => {
@@ -259,13 +404,11 @@ test("everyday phrasing", () => {
   });
   expect(plan("how are you")).toBeUndefined();
 });
-test("contact alias requires consent, dispatch once", async () => {
+test("a saved name opens the dialer once and leaves Call to the user", async () => {
   await submit("Mummy ko call lagao");
-  expect(launch).not.toHaveBeenCalled();
-  await submit("haan");
-  expect(launch).toHaveBeenCalledWith("open_dialer", "9999999999", "", 0);
-  await submit("yes");
-  expect(launch).toHaveBeenCalledTimes(1);
+  expect(launch.mock.calls).toEqual([["open_dialer", "9999999999", "", 0]]);
+  expect(last()).toMatch(/tap Call/);
+  expect(state().pending).toBeUndefined();
 });
 test("reports foreground only after Android verifies the app", async () => {
   jest.mocked(native.visible).mockResolvedValueOnce(true);
@@ -287,7 +430,6 @@ test("WhatsApp draft collects missing text", async () => {
   await submit("WhatsApp pe Mummy ko message likho");
   expect(state().pending?.step).toBe("body");
   await submit("Hello there");
-  await submit("yes");
   expect(launch).toHaveBeenCalledWith(
     "draft_whatsapp_message",
     "9999999999",
@@ -402,16 +544,20 @@ test("voice uses Android recognition, sends only text and reads the AI answer lo
   expect(launch).not.toHaveBeenCalled();
   expect(state().pending).toBeUndefined();
 });
-test("AI actions still require explicit consent", async () => {
+test("AI may open an app, but changes on the phone need a yes", async () => {
   jest.mocked(api).mockResolvedValueOnce({
     mock: false,
     plan: local("open youtube", "en-IN"),
   });
   await submit("I would like to watch videos");
-  expect(launch).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledWith("open_app", "youtube", "", 0);
+  jest.mocked(api).mockResolvedValueOnce({
+    mock: false,
+    plan: local("remind me in 5 minutes to drink water", "en-IN"),
+  });
+  await submit("I keep forgetting to drink water");
   expect(state().pending?.step).toBe("confirm");
-  await submit("yes");
-  expect(launch).toHaveBeenCalledTimes(1);
+  expect(native.local).not.toHaveBeenCalled();
 });
 test("stop discards late AI replies", async () => {
   let finish!: (value: unknown) => void;
@@ -542,7 +688,7 @@ describe("opt-in Sarvam voice", () => {
   test("contact details are only read by the phone", async () => {
     on();
     heard("");
-    await submit("Mummy ko call lagao");
+    await submit("find contact mummy");
     await settle();
     expect(last()).toMatch(/9999999999/);
     expect(api).not.toHaveBeenCalled();

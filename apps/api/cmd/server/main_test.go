@@ -1,6 +1,7 @@
 package main
 
 import (
+	p "saathi/internal/providers"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -277,5 +278,66 @@ func TestStartsWithoutAIKey(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 		t.Setenv("SARVAM_API_KEY", "")
+	}
+}
+
+func TestScreenImagesAreOffByDefaultAndChecked(t *testing.T) {
+	a := testAPI(t)
+	a.token = strings.Repeat("a", 32)
+	a.brain = p.SDK{Provider: "sarvam", Key: "fixture"}
+	if a.vision() || a.frame([]byte{1}) {
+		t.Fatal("image accepted without a vision model")
+	}
+	a.brain = p.SDK{Provider: "openrouter", Key: "fixture", Vision: true}
+	if !a.vision() || !a.frame(nil) {
+		t.Fatal("vision unavailable")
+	}
+	for _, r := range []p.Request{
+		{Language: "en-IN", Text: "describe", Frame: []byte("not jpeg")},
+		{Language: "en-IN", Text: "describe", Frame: make([]byte, 256*1024+1)},
+		{Language: "en-IN", Text: "instead", Task: "password"},
+		{Language: "en-IN", Text: "instead", Task: strings.Repeat("a", 481)},
+	} {
+		if _, err := a.generate(context.Background(), r, nil); err != p.Invalid {
+			t.Fatal(err)
+		}
+	}
+	if a.count != 0 {
+		t.Fatal("invalid input used the daily quota")
+	}
+}
+
+type measuredTurn struct {
+	tokens int
+	err    error
+}
+
+func (m measuredTurn) Interpret(context.Context, p.Request) (p.Plan, int, error) {
+	return p.Plan{Tool: "answer", Detail: "Hello.", Language: "en-IN"}, m.tokens, m.err
+}
+
+func TestUsageDuringConversation(t *testing.T) {
+	a := testAPI(t)
+	t.Setenv("LLM_PER_TOKEN", "5")
+	t.Setenv("DAILY_BUDGET_MICRO_INR", "40960")
+	input := p.Request{Text: "Hello", Language: "en-IN"}
+	a.brain = measuredTurn{tokens: 900}
+	for range 3 {
+		if _, err := a.interpret(context.Background(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.cost != 3*900*5 || a.count != 3 {
+		t.Fatalf("usage cost %d for %d requests", a.cost, a.count)
+	}
+	a.brain = measuredTurn{err: context.Canceled}
+	if _, err := a.interpret(context.Background(), input); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if a.cost != 3*900*5+4096*5 || a.count != 4 {
+		t.Fatal("reservation lost for a request with unknown usage")
+	}
+	if _, err := a.interpret(context.Background(), input); err == nil || err.Error() != "quota" {
+		t.Fatal("budget not enforced")
 	}
 }

@@ -1,15 +1,22 @@
 import { AppState, Linking, PermissionsAndroid, Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
 import { quiet } from "./voice";
+import { choiceIndex, contactMatches, contactPrompt } from "./contacts";
 import { textEngine } from "./ai";
 import {
   native,
   useMemory,
   db,
+  canLive,
   canUseCloud,
+  endpoint,
   pause,
   pref,
+  server,
   type App,
   type Contact,
+  type LiveEvent,
+  type LiveMode,
   type Place,
 } from "./native";
 import {
@@ -86,6 +93,7 @@ export function findApp(list: App[], spoken: string) {
 }
 export function stop(clear = false) {
   resetSession(clear);
+  native.guide("");
   native.stop();
   quiet();
 }
@@ -140,11 +148,16 @@ function reply(
 ) {
   check(signal);
   turn("assistant", text, privateData, shareable);
+  const manual =
+    pending?.step === "contact" &&
+    !pending.candidates &&
+    !native.canReadContacts();
+  if (pending) native.guide(manual ? "permission" : pending.step);
+  else if (error) native.guide("error");
   set({ pending });
   phase(error ? "Error" : pending ? "Confirm" : "Completed");
-  // These need a choice on Saathi's own screen.
-  if (away() && ["contact", "choice"].includes(pending?.step ?? ""))
-    void native.front(false).catch(() => {});
+  // Without contact access, the number is chosen on Saathi's own screen.
+  if (away() && manual) open();
   void playback(text, signal, shareable).catch(() => {
     if (!signal.aborted)
       set({ notice: "Install an offline voice in Android settings." });
@@ -174,17 +187,104 @@ export async function allowOnline() {
   await pref("online", "on");
   await mic();
 }
-/** The floating notch was tapped over another app. Listen without leaving it. */
+/** Bring Saathi in front of another app. */
+const open = () => void native.launch("front", "", "", 0).catch(() => {});
+/** Live voice needs the server's speech service, so the user must have chosen it. */
+export const liveChosen = () =>
+  canLive && (cloudEnabled() || !!sarvam()) && prefs().live === "on";
+/** Keep listening, across apps, until the user stops or ten minutes pass. */
+export async function startLive(mode: LiveMode) {
+  const token = await SecureStore.getItemAsync("token");
+  if (!token || token.length < 32) throw Error("Check access token");
+  // Keep a waiting question, so "yes" still answers it.
+  interruptTurn();
+  set({ live: "connecting", launched: undefined, notice: undefined });
+  try {
+    await native.startLive(endpoint, token, lang(), mode);
+  } catch (e) {
+    set({ live: undefined });
+    throw e;
+  }
+}
+/** The floating button was tapped over another app. Listen without leaving it. */
 export async function talk() {
   set({ launched: undefined });
-  await mic();
+  try {
+    if (!liveChosen()) throw Error("one command at a time");
+    await startLive("voice");
+  } catch {
+    await native.front().catch(() => {});
+  }
+}
+/** Someone spoke over Saathi. Go quiet but keep the question that is waiting. */
+export function interruptTurn() {
+  native.guide("");
+  runs.cancel();
+  native.stop();
+  quiet();
+  set({
+    phase: useAssistant.getState().pending ? "Confirm" : "Idle",
+    partial: "",
+    speaking: false,
+  });
+}
+let ending: string | undefined;
+export function onLive({ action, text, language, overlap }: LiveEvent) {
+  if (action === "interrupt") interruptTurn();
+  else if (action === "connecting") set({ live: "connecting" });
+  else if (action === "live")
+    set({
+      live: text === "Screen" ? "screen" : text === "App" ? "app" : "live",
+    });
+  else if (action === "paused") {
+    interruptTurn();
+    set({ live: "paused" });
+  } else if (action === "transcript")
+    void submit(
+      text,
+      undefined,
+      undefined,
+      languages.find((v) => v === language),
+      { overlap },
+    );
+  else if (action === "missed") set({ notice: trouble("NETWORK") });
+  else if (action === "speechError") ending = liveTrouble(text);
+  else if (action === "ended") {
+    set({ live: undefined });
+    interruptTurn();
+    const problem = ending;
+    ending = undefined;
+    if (problem)
+      reply(runs.start(), problem, useAssistant.getState().pending, true, true);
+  }
+}
+function liveTrouble(code: string) {
+  if (code === "network") return trouble("NETWORK");
+  if (code === "limit")
+    return words(
+      "Today’s voice limit is used up. It resets tomorrow morning.",
+      "आज की आवाज़ की सीमा पूरी हो गई। कल सुबह फिर चलेगी।",
+      "আজকের ভয়েসের সীমা শেষ। কাল সকালে আবার চলবে।",
+    );
+  if (code === "token") return "Check your access token in Settings.";
+  if (code === "setup") return "Voice is not set up on the server.";
+  return words(
+    "The microphone stopped. Tap to speak again.",
+    "माइक बंद हो गया। फिर बोलने के लिए दबाएँ।",
+    "মাইক বন্ধ হয়ে গেছে। আবার বলতে চাপুন।",
+  );
 }
 export async function mic() {
+  if (native.isLive()) {
+    interruptTurn();
+    return;
+  }
   if (useAssistant.getState().phase === "Listening") {
     native.end();
     return;
   }
   const s = runs.start();
+  native.guide("");
   native.stop();
   set({ speaking: false, partial: "" });
   try {
@@ -228,16 +328,6 @@ export async function mic() {
     quiet();
     if (listening && code === "STOPPED") {
       stop();
-      return;
-    }
-    // This phone will not let us listen here. Open Saathi and listen there instead.
-    if (
-      listening &&
-      away() &&
-      ["MIC", "SERVICE", "OFFLINE"].includes(code ?? "")
-    ) {
-      stop();
-      await native.front(true).catch(() => {});
       return;
     }
     if (listening) {
@@ -296,7 +386,6 @@ function summary({ p, contact, place }: Pending) {
     p.tool.replaceAll("_", " "),
     p.target,
     contact?.name,
-    contact?.value,
     place?.address,
     p.detail,
     p.at ? new Date(p.at).toLocaleString() : null,
@@ -306,16 +395,57 @@ function summary({ p, contact, place }: Pending) {
 }
 const installIt =
   /^(?:(?:yes|haan|हाँ|हां|হ্যাঁ)[, ]+)?(?:(?:install|download)(?: it| this| now| karo| kar do)?|(?:isko |ise |इसे |इसको |এটা )?(?:install|download|इंस्टॉल|डाउनलोड|ইনস্টল|ডাউনলোড)(?: (?:karo|kar do|करो|कर दो|করো|করুন|করে দাও))?)(?: please)?[.!।]?$/i;
+const agrees =
+  /^(yes|yeah|yep|ok|okay|sure|haan|ha|ji|haan ji|theek hai|confirm|हाँ|हां|जी|हाँ जी|हां जी|ठीक है|হ্যাঁ|হ্যা|ঠিক আছে)( please)?[.!।]?$/i;
+const endLive =
+  /^(?:stop(?: (?:listening|sharing|talking|the session))?|(?:end|close) (?:the )?(?:session|sharing)|(?:sunna|सुनना) (?:band karo|बंद करो)|रुको|শোনা বন্ধ করো|বন্ধ করো)[.!।]?$/i;
+const which = (list: Contact[]) =>
+  words("Which one? ", "कौन सा? ", "কোনটি? ") +
+  contactPrompt(list) +
+  words(
+    ". Say the name or number.",
+    "। नाम या नंबर बोलिए।",
+    "। নাম বা নম্বর বলুন।",
+  );
 export async function submit(
   input: string,
   selected?: Place,
   picked?: Contact,
   detected?: Language,
+  live?: { overlap: boolean },
 ) {
   const text = input.trim();
-  if (!text) return;
+  const gone = () => !!live && !native.liveListening();
+  if (!text || gone()) return;
   const previous = useAssistant.getState().pending;
+  if (live) {
+    // Saathi's own voice can reach the microphone. Never act on it.
+    const heard = key(text);
+    const said = useAssistant
+      .getState()
+      .turns.filter((t) => t.role === "assistant")
+      .slice(-2)
+      .map((t) => key(t.text));
+    if (
+      heard === said.at(-1) ||
+      (live.overlap &&
+        heard.length >= 8 &&
+        said.some((words) => words.includes(heard)))
+    )
+      return;
+    // A question read aloud can contain "yes". Wait for a clear, separate one.
+    // Asking again by voice could hear itself, so only the button shows the hint.
+    if (
+      live.overlap &&
+      previous &&
+      (agrees.test(text) || installIt.test(text))
+    ) {
+      native.guide(previous.step);
+      return;
+    }
+  }
   const s = runs.start();
+  native.guide("");
   native.stop();
   set({
     pending: undefined,
@@ -337,15 +467,39 @@ export async function submit(
       say("I cannot handle PINs, passwords, OTPs or payments.");
       return;
     }
+    if (live && endLive.test(text)) {
+      stop(true);
+      await native.endLive();
+      return;
+    }
     const matched = local(text, lang());
     if (matched?.tool === "cancel_task") {
       stop();
       return;
     }
-    const yes =
-      /^(yes|yeah|yep|ok|okay|sure|haan|ha|ji|haan ji|theek hai|confirm|हाँ|हां|जी|हाँ जी|हां जी|ठीक है|হ্যাঁ|হ্যা|ঠিক আছে)( please)?[.!।]?$/i.test(
-        text,
-      );
+    const yes = agrees.test(text);
+    if (!selected && !picked && previous?.candidates && !matched) {
+      const list = previous.candidates;
+      picked =
+        list[
+          choiceIndex(
+            text,
+            list.map((c) => c.name),
+          )
+        ];
+      if (!picked && (yes || text.split(/\s+/).length <= 2)) {
+        say(which(list), previous);
+        return;
+      }
+    }
+    if (!selected && previous?.step === "choice" && !matched)
+      selected =
+        previous.places?.[
+          choiceIndex(
+            text,
+            previous.places.map((v) => v.address),
+          )
+        ];
     if (!selected && !picked)
       turn(
         "you",
@@ -393,14 +547,21 @@ export async function submit(
     } else if (previous && selected && previous.places?.includes(selected)) {
       pending = { ...previous, place: selected, step: "confirm" };
     } else if (previous && picked) {
-      pending = { ...previous, contact: picked, step: "confirm" };
+      pending = {
+        ...previous,
+        contact: picked,
+        candidates: undefined,
+        step: "confirm",
+      };
     } else if (
       previous &&
-      ["destination", "body", "contact"].includes(previous.step) &&
+      (["destination", "body"].includes(previous.step) ||
+        (previous.step === "contact" && text.split(/\s+/).length <= 4)) &&
       !matched
     ) {
       pending = {
         ...previous,
+        candidates: undefined,
         p: {
           ...previous.p,
           ...(previous.step === "body" ? { detail: text } : { target: text }),
@@ -423,7 +584,11 @@ export async function submit(
         return;
       }
       let spoken = "";
-      const history = useAssistant.getState().context;
+      const { context: history, task } = useAssistant.getState();
+      const frame =
+        live && server.vision ? await native.liveFrame() : undefined;
+      check(s);
+      if (gone()) return;
       // Fetch each voice clip as its sentence arrives, so they play without gaps.
       const clips: Clip[] = [];
       const queue = new SentenceQueue(
@@ -445,6 +610,8 @@ export async function submit(
       const { plan, mock: demo } = await textEngine.respond(
         {
           text,
+          ...(frame ? { frame } : {}),
+          ...(task && server.vision !== undefined ? { task } : {}),
           language: lang(),
           pending: previous?.p.tool ?? "",
           history,
@@ -481,10 +648,24 @@ export async function submit(
       }
       if (demo)
         set({ notice: "Demo mode · Configure a provider key on the server." });
-      pending = { p: plan, cloud: true, step: "confirm" };
+      pending = { p: plan, cloud: true, step: "confirm", seen: !!frame };
+      if (!["answer", "ask_clarification"].includes(plan.tool))
+        set({ task: (plan.tool + " " + plan.target).trim().slice(0, 110) });
     }
     const p = pending.p;
-    const decision = policy(p, pending.cloud);
+    let decision = policy(p, pending.cloud);
+    // Words inside a shared image could have shaped this action.
+    if (
+      pending.seen &&
+      decision === "allow" &&
+      ![
+        "answer",
+        "ask_clarification",
+        "cancel_task",
+        "stop_assistant",
+      ].includes(p.tool)
+    )
+      decision = "confirm";
     if (decision === "deny") {
       say("For safety, please do that directly.");
       return;
@@ -496,6 +677,7 @@ export async function submit(
     }
     if (["cancel_task", "stop_assistant"].includes(p.tool)) {
       stop();
+      if (live && p.tool === "stop_assistant") await native.endLive();
       return;
     }
     if (["ask_clarification", "request_confirmation"].includes(p.tool)) {
@@ -523,26 +705,70 @@ export async function submit(
       );
       return;
     }
-    if (phoneTools.includes(p.tool)) {
-      const found = useMemory
-        .getState()
-        .contacts.find((x) => x.id === p.target.toLowerCase());
-      pending.contact ??= found;
+    if (phoneTools.includes(p.tool) || p.tool === "search_contacts") {
+      if (!pending.contact) {
+        const matches = await contactMatches(p.target);
+        check(s);
+        if (gone()) return;
+        if (matches.length > 6) {
+          say(
+            words(
+              "I found many people with that name. Say the full name.",
+              "इस नाम के कई लोग मिले। पूरा नाम बोलिए।",
+              "এই নামে অনেকে আছেন। পুরো নাম বলুন।",
+            ),
+            { ...pending, step: "contact" },
+          );
+          return;
+        }
+        if (matches.length > 1) {
+          say(which(matches), {
+            ...pending,
+            step: "contact",
+            candidates: matches,
+          });
+          return;
+        }
+        pending.contact = matches[0];
+      }
       if (!pending.contact) {
         say(
-          "Choose a phone number for " +
-            (p.target || "this contact") +
-            ". You can save the alias in Family.",
+          !p.target
+            ? words("Who is this for?", "किसके लिए?", "কার জন্য?")
+            : native.canReadContacts()
+              ? words(
+                  "I couldn’t find " + p.target + ". Say the full name.",
+                  p.target + " नहीं मिला। पूरा नाम बोलिए।",
+                  p.target + " পাইনি। পুরো নাম বলুন।",
+                )
+              : words(
+                  "I don’t have a number for " +
+                    p.target +
+                    ". Allow Contacts or choose the number.",
+                  p.target + " का नंबर नहीं है। कॉन्टैक्ट की अनुमति दें या नंबर चुनें।",
+                  p.target + " এর নম্বর নেই। কন্ট্যাক্টের অনুমতি দিন বা নম্বর বাছুন।",
+                ),
           { ...pending, step: "contact" },
         );
         return;
       }
-      if (p.tool !== "open_dialer" && !p.detail) {
-        say("What should the message say?", { ...pending, step: "body" });
+      if (p.tool === "search_contacts") {
+        say(pending.contact.name + " · " + pending.contact.value);
+        return;
+      }
+      if (p.tool !== "open_dialer" && !p.detail.trim()) {
+        say(
+          words(
+            "What should the message say?",
+            "मैसेज में क्या लिखूँ?",
+            "মেসেজে কী লিখব?",
+          ),
+          { ...pending, step: "body" },
+        );
         return;
       }
     }
-    if (decision === "clarify") {
+    if (decision === "clarify" && !pending.contact) {
       say("Please repeat with a title, destination or future time.", {
         ...pending,
         step: "question",
@@ -568,7 +794,11 @@ export async function submit(
         return;
       }
       if (places.length > 1) {
-        say("Which destination?", { ...pending, places, step: "choice" });
+        say(
+          words("Which place? ", "कौन सी जगह? ", "কোন জায়গা? ") +
+            places.map((v, i) => i + 1 + ". " + v.address).join(". "),
+          { ...pending, places, step: "choice" },
+        );
         return;
       }
       pending.place = places[0];
@@ -624,7 +854,7 @@ export async function submit(
         .map((x) => x.name)
         .join(", ");
       set({ apps: list });
-      if (away()) void native.front(false).catch(() => {});
+      if (away()) open();
       say(
         words(
           `You have ${list.length} apps. Tap one to open it. The first few are ${some}.`,
@@ -691,17 +921,6 @@ export async function submit(
       say("Removed from Reminders.");
       return;
     }
-    if (p.tool === "search_contacts") {
-      const person = useMemory
-        .getState()
-        .contacts.find((x) => x.id === p.target.toLowerCase());
-      say(
-        person
-          ? person.name + " · " + person.value
-          : "Use Family to choose one phone number.",
-      );
-      return;
-    }
     if (accessTools.includes(p.tool)) {
       if (!native.connected()) {
         say("Enable optional accessibility in Settings first.");
@@ -713,10 +932,7 @@ export async function submit(
       }
       check(s);
       const outcome = await native.assist(p.tool, lang());
-      if (outcome !== "Requested")
-        say(
-          "Unavailable on this screen. Hold the bubble and choose Read aloud on a supported screen.",
-        );
+      if (outcome !== "Requested") say("I can’t do that on this screen.");
       else phase("Completed");
       return;
     }
@@ -735,6 +951,7 @@ export async function submit(
     const target = guide
       ? fallback
       : (pending.place?.address ?? pending.contact?.value ?? p.target);
+    if (gone()) return;
     let status = await native.launch(
       guide ? "open_app" : p.tool,
       target,
@@ -749,6 +966,27 @@ export async function submit(
       status = "dispatched";
     }
     check(s);
+    if (status === "notification") {
+      say(
+        words(
+          "Pull down your notifications and tap Open request.",
+          "ऊपर से नोटिफ़िकेशन खींचकर ओपन रिक्वेस्ट दबाएँ।",
+          "নোটিফিকেশন নামিয়ে ওপেন রিকোয়েস্ট চাপুন।",
+        ),
+      );
+      native.guide("notification");
+      return;
+    }
+    if (status === "country") {
+      say(
+        words(
+          "WhatsApp needs the country code. Save this number with +91 first.",
+          "व्हाट्सएप को देश का कोड चाहिए। नंबर +91 के साथ सेव करें।",
+          "হোয়াটসঅ্যাপের জন্য দেশের কোড লাগবে। নম্বরটি +91 দিয়ে সেভ করুন।",
+        ),
+      );
+      return;
+    }
     if (status !== "dispatched") {
       const wanted = p.tool === "open_app" || guide ? title(target) : "";
       say(
@@ -766,21 +1004,26 @@ export async function submit(
     if (
       p.tool === "install_app" &&
       native.connected() &&
-      native.enabled() &&
       typeof native.install === "function"
     ) {
       say(
-        words(
-          "Here is " +
-            p.target +
-            " in Play Store. To install it, tap my button at the top and say yes.",
-          "प्ले स्टोर में " +
-            p.target +
-            " देखिए। इंस्टॉल करने के लिए ऊपर मेरा बटन दबाकर हाँ बोलिए।",
-          "প্লে স্টোরে " +
-            p.target +
-            " দেখুন। ইনস্টল করতে উপরে আমার বোতাম চেপে হ্যাঁ বলুন।",
-        ),
+        live
+          ? words(
+              "Here is " + p.target + " in Play Store. Shall I install it?",
+              "प्ले स्टोर में " + p.target + " देखिए। इंस्टॉल करूँ?",
+              "প্লে স্টোরে " + p.target + " দেখুন। ইনস্টল করব?",
+            )
+          : words(
+              "Here is " +
+                p.target +
+                " in Play Store. To install it, tap my button at the top and say yes.",
+              "प्ले स्टोर में " +
+                p.target +
+                " देखिए। इंस्टॉल करने के लिए ऊपर मेरा बटन दबाकर हाँ बोलिए।",
+              "প্লে স্টোরে " +
+                p.target +
+                " দেখুন। ইনস্টল করতে উপরে আমার বোতাম চেপে হ্যাঁ বলুন।",
+            ),
         { p, cloud: false, step: "install" },
         false,
       );
@@ -798,8 +1041,31 @@ export async function submit(
         undefined,
         false,
       );
+      native.guide("store");
       return;
     }
+    if (pending.contact) {
+      say(
+        p.tool === "open_dialer"
+          ? words(
+              "Check the number, then tap Call.",
+              "नंबर देखकर कॉल दबाएँ।",
+              "নম্বর দেখে কল চাপুন।",
+            )
+          : words(
+              "Your message is ready. Check it, then tap Send.",
+              "मैसेज तैयार है। पढ़कर भेजें दबाएँ।",
+              "মেসেজ তৈরি। দেখে পাঠান চাপুন।",
+            ),
+        undefined,
+        false,
+      );
+      native.guide(p.tool === "open_dialer" ? "call" : "send");
+      return;
+    }
+    if (p.tool === "prepare_uber_ride") native.guide("ride");
+    if (["create_alarm", "prepare_calendar_event"].includes(p.tool))
+      native.guide("save");
     if (guide && p.target) {
       say("App requested. Search for " + p.target + " there.");
       return;

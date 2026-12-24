@@ -25,11 +25,21 @@ Sarvam is an opt-in alternative (`apps/mobile/services/sarvam.ts`). Recorder.kt 
 
 The session store in `apps/mobile/services/session.ts` owns the current task phase, speech state, pending confirmation, live answer, conversation and cancellation boundary. Listening leads to thinking, then review, execution or a reply. Speaking can overlap generation. Idle, cancellation and errors are explicit. Observing is reserved for future use.
 
-The foreground notch sits inside safe-area insets. Its waveform uses recognizer levels. Tap to start and expand the conversation, hold to toggle it, or tap Stop to interrupt. The optional accessibility overlay uses a compact native pill above other apps. It respects system insets, hides in Saathi and on locked screens, and exposes only status outside Saathi. Tapping starts one turn over the current app and takes transient audio focus so other media pauses. If Saathi was closed, lacks microphone permission or Android refuses the microphone, it opens Saathi to listen instead. Choices such as picking a number also open Saathi. JavaScript timers pause behind another app, so delays use the native `wait`. Hold the external notch for Read aloud, Open Saathi, Stop, Minimize or Hide. There is no background microphone service. Existing local accessibility reading is bounded and limited to supported apps.
+The foreground notch sits inside safe-area insets. Its waveform uses recognizer levels. Tap to start and expand the conversation, hold to toggle it, or tap Stop to interrupt. Outside Saathi, `NotchService` shows a compact native pill with the display-over-other-apps permission. It hides in Saathi and on locked screens and shows only status and short fixed hints. Tapping starts live voice in place. If JavaScript is not running, consent is missing or Android refuses the microphone, it opens Saathi to listen instead. JavaScript timers pause behind another app, so delays use the native `wait`.
 
-## Phase 4 — Screen awareness, contracts only
+## Live voice
 
-`apps/mobile/services/agent/contracts.ts` describes separate screen consent, observation, sampling and realtime adapter contracts. No adapter is connected. No MediaProjection permissions, frame capture, streaming video or provider sessions have been added. A future Android capture source must obtain per-session system consent, manage the mediaProjection foreground service and visible stop action, and release resources on revocation or cancellation. Apply sensitivity checks locally before any upload. Prefer screen changes and skip duplicate frames. Do not reuse microphone or accessibility consent for screen streaming. The Gemini Live and OpenAI Realtime contracts reserve separate server adapters.
+`LiveService` is a visible microphone foreground service with a Stop action. It ends after ten minutes, when the screen turns off or when Saathi is closed. It starts only while Saathi is in front or within five seconds of a tap on the pill. `LiveVoice` reads the microphone and `Turns` finds spoken turns on the phone, so silence is never uploaded. Each turn goes as one WAV to `speech/transcribe`, in order. There is no provider key or streaming connection on the phone, and any `AI_PROVIDER` works.
+
+Speaking over Saathi stops its voice. Words that began while it was talking are marked, because they can be its own voice: a marked “yes” never approves anything. When another app plays sound, live voice pauses. It resumes when that sound ends or after a tap on the pill.
+
+`AssistService` is separate and optional. It presses Install in Play Store after a yes, and reads, scrolls or goes back on request.
+
+## Phase 4 — Optional screen sharing
+
+On Android 14+ with a server that sets `AI_VISION=true` and a provider that accepts images, the user can share one app or the whole screen for a live session through Android's own consent screen. One recent JPEG goes with each AI request. Images pause inside Saathi and are never stored. An action proposed with an image always needs a yes. Older servers and Sarvam answers never receive images.
+
+`apps/mobile/services/agent/contracts.ts` describes contracts for later observation and realtime adapters. None is connected. A future Android capture source must obtain per-session system consent, manage the mediaProjection foreground service and visible stop action, and release resources on revocation or cancellation. Apply sensitivity checks locally before any upload. Prefer screen changes and skip duplicate frames. Do not reuse microphone or accessibility consent for screen streaming. The Gemini Live and OpenAI Realtime contracts reserve separate server adapters.
 
 ## Phase 5 — Agent, contracts only
 

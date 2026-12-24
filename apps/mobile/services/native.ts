@@ -1,6 +1,7 @@
 import { requireNativeModule } from "expo-modules-core";
 import { readReply } from "./stream";
 import { create } from "zustand";
+import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { z } from "zod";
 export type Contact = { name: string; value: string };
@@ -19,6 +20,14 @@ type Memory = {
   }[];
   history: { role: string; text: string }[];
 };
+export type LiveMode = "voice" | "app" | "screen";
+export type LiveEvent = {
+  action: string;
+  text: string;
+  language: string;
+  /** The words began while Saathi was talking, so they may be its own voice. */
+  overlap: boolean;
+};
 interface Bridge {
   addListener(
     event: "command",
@@ -28,14 +37,36 @@ interface Bridge {
     event: "voice",
     listener: (event: { level?: number; text?: string }) => void,
   ): { remove(): void };
+  addListener(
+    event: "live",
+    listener: (event: LiveEvent) => void,
+  ): { remove(): void };
+  /** Saathi must be in front, or its floating button must have just been tapped. */
+  startLive(
+    endpoint: string,
+    token: string,
+    lang: string,
+    mode: LiveMode,
+  ): Promise<void>;
+  endLive(): Promise<void>;
+  isLive(): boolean;
+  liveListening(): boolean;
+  /** The latest shared image, or null when nothing is shared right now. */
+  liveFrame(): Promise<string | null>;
+  /** Show a short fixed hint on the floating button. */
+  guide(code: string): void;
+  canOverlay(): boolean;
+  notchRunning(): boolean;
+  setNotch(on: boolean, reduce: boolean): Promise<void>;
+  canReadContacts(): boolean;
+  /** Matched on the phone. Never the whole contact list. */
+  findContacts(name: string): Promise<Contact[]>;
   takeTap(): boolean;
   end(): void;
   stop(): void;
   connected(): boolean;
   visible(app: string): Promise<boolean>;
-  enabled(): boolean;
   state(s: string): Promise<void>;
-  bubble(on: boolean, lang: string, reduce: boolean): Promise<void>;
   recognize(lang: string, online: boolean): Promise<string>;
   /** One spoken turn as base64 WAV. Only for the opt-in Sarvam service. */
   record(): Promise<string>;
@@ -55,13 +86,15 @@ interface Bridge {
   installed(): Promise<App[]>;
   /** Press Install in Play Store for this app, after the user agrees. Returns the name, or "". */
   install(name: string): Promise<string>;
-  /** Bring Saathi in front of another app, optionally to listen there. */
-  front(listen: boolean): Promise<void>;
+  /** The floating button was tapped but voice cannot start there. Open Saathi and listen. */
+  front(): Promise<void>;
   /** setTimeout pauses while another app is in front. This does not. */
   wait(ms: number): Promise<void>;
   assist(tool: string, lang: string): Promise<string>;
 }
 export const native = requireNativeModule<Bridge>("Saathi");
+/** This code is newer than the installed app, which happens during development. */
+export const outdated = typeof native.startLive !== "function";
 // A development app built before the native timer existed can still load this code.
 export const pause = (ms: number) =>
   typeof native.wait === "function"
@@ -87,6 +120,11 @@ export const endpoint =
   process.env.EXPO_PUBLIC_API_URL || (__DEV__ ? "http://10.0.2.2:8080" : "");
 export const canUseCloud =
   !!endpoint && (__DEV__ || endpoint.startsWith("https://"));
+/** Live voice uploads speech, so it always needs HTTPS. */
+export const canLive =
+  canUseCloud &&
+  endpoint.startsWith("https://") &&
+  Number(Platform.Version) >= 30;
 export async function api<T>(
   path: string,
   validator: z.ZodType<T>,
@@ -150,12 +188,18 @@ export async function api<T>(
     signal?.removeEventListener("abort", abort);
   }
 }
-export const config = () =>
-  api(
+/** What the server supports. Older servers reject fields they do not know. */
+export const server: { vision?: boolean } = {};
+export const config = async () => {
+  const found = await api(
     "config",
     z.object({
       mock: z.boolean(),
       reasoning: z.string().optional(),
       speech: z.boolean().optional(),
+      vision: z.boolean().optional(),
     }),
   );
+  server.vision = found.vision;
+  return found;
+};

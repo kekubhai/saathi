@@ -26,46 +26,47 @@ class SaathiModule : Module() {
     private val focused
         get() = appContext.currentActivity?.hasWindowFocus() == true
 
-    // Saathi must be in front, or its notch must have just been tapped.
-    private fun mayListen() = focused || AssistService.current?.takeTalk() == true
-    private val prefs
-        get() = context.getSharedPreferences("bubble", 0)
+    // The best starting point for opening another app, or Saathi itself.
+    private val launcher: Context
+        get() = if (focused) activity else AssistService.current ?: appContext.currentActivity ?: context
 
     override fun definition() = ModuleDefinition {
         Name("Saathi")
-        Events("command", "voice")
+        Events("command", "voice", "live")
         OnCreate {
-            AssistService.event = { sendEvent("command", mapOf("action" to it)) }
-            AssistService.mute = {
-                offline.cancel()
-                recorder.cancel()
+            LiveService.event = {
+                if (it["action"] in setOf("interrupt", "paused", "ended")) speech.stop()
+                sendEvent("live", it)
             }
-            if (appContext.currentActivity?.hasWindowFocus() == true) AssistService.foreground(true)
+            NotchService.event = { sendEvent("command", mapOf("action" to "talk")) }
+            if (focused) NotchService.foreground(true)
         }
-        OnActivityEntersForeground { AssistService.foreground(true) }
+        OnActivityEntersForeground { NotchService.foreground(true) }
         OnActivityEntersBackground {
-            AssistService.foreground(false)
+            NotchService.foreground(false)
             offline.cancel()
             recorder.cancel()
         }
         OnActivityDestroys {
             // The React runtime can survive the last Activity and deliver late events.
-            AssistService.taskClosed()
+            NotchService.taskClosed()
+            LiveService.current?.end()
             offline.cancel()
             recorder.cancel()
             speech.stop()
             sendEvent("command", mapOf("action" to "stop"))
         }
         OnDestroy {
-            AssistService.event = null
-            AssistService.mute = null
-            AssistService.taskClosed()
+            main.post { LiveService.current?.end() }
+            LiveService.event = null
+            NotchService.event = null
+            NotchService.taskClosed()
             offline.cancel()
             recorder.cancel()
             speech.close()
         }
         Function("takeTap") {
-            AssistService.current?.takeTap(appContext.currentActivity?.hasWindowFocus() == true) == true
+            NotchService.takeTap(focused)
         }
         Function("end") {
             offline.end()
@@ -78,7 +79,7 @@ class SaathiModule : Module() {
             AssistService.current?.onInterrupt()
         }
         AsyncFunction("recognize") { lang: String, online: Boolean, promise: Promise ->
-                check(mayListen())
+                check(focused)
                 offline.start(context, lang, online) { code, text ->
                     if (text != null) promise.resolve(text)
                     else promise.reject(code, "Speech: $code", null)
@@ -86,7 +87,7 @@ class SaathiModule : Module() {
             }
             .runOnQueue(Queues.MAIN)
         AsyncFunction("record") { promise: Promise ->
-                check(mayListen())
+                check(focused)
                 recorder.start { code, audio ->
                     if (audio != null) promise.resolve(audio)
                     else promise.reject(code, "Recording: $code", null)
@@ -101,17 +102,40 @@ class SaathiModule : Module() {
             }
             .runOnQueue(Queues.MAIN)
         Function("connected") { AssistService.current != null }
-        Function("enabled") { prefs.getBoolean("enabled", false) }
-        AsyncFunction("visible") { app: String -> AssistService.current?.visible(app) == true }
+        AsyncFunction("startLive") { endpoint: String, token: String, lang: String, mode: String ->
+                // Saathi must be in front, or its notch must have just been tapped.
+                check(focused || mode == "voice" && NotchService.takeTalk())
+                LiveService.request(if (focused) activity else context, endpoint, token, lang, mode)
+            }
             .runOnQueue(Queues.MAIN)
-        AsyncFunction("state") { state: String ->
-                AssistService.current?.status(AssistService.lifecycle.appStatus(state))
+        AsyncFunction("endLive") {
+                LiveService.current?.end()
                 Unit
             }
             .runOnQueue(Queues.MAIN)
-        AsyncFunction("bubble") { on: Boolean, lang: String, reduce: Boolean ->
-                prefs.edit().putString("lang", lang).putBoolean("enabled", on).putBoolean("reduce", reduce).apply()
-                AssistService.current?.show(on)
+        Function("isLive") { LiveService.current != null }
+        Function("liveListening") { LiveService.current?.listening == true }
+        AsyncFunction("liveFrame") { LiveService.current?.encodedFrame() }
+        Function("guide") { code: String ->
+            main.post { NotchService.guide(code) }
+            Unit
+        }
+        AsyncFunction("front") {
+                NotchService.openNow()
+            }
+            .runOnQueue(Queues.MAIN)
+        Function("canOverlay") { NotchService.allowed(context) }
+        Function("notchRunning") { NotchService.running() }
+        AsyncFunction("setNotch") { on: Boolean, reduce: Boolean ->
+                NotchService.setEnabled(context, on, reduce)
+            }
+            .runOnQueue(Queues.MAIN)
+        Function("canReadContacts") { PhoneContacts.allowed(context) }
+        AsyncFunction("findContacts") { name: String -> PhoneContacts.find(context, name) }
+        AsyncFunction("visible") { app: String -> AssistService.current?.visible(app) == true }
+            .runOnQueue(Queues.MAIN)
+        AsyncFunction("state") { state: String ->
+                NotchService.activity(state)
                 Unit
             }
             .runOnQueue(Queues.MAIN)
@@ -124,18 +148,11 @@ class SaathiModule : Module() {
             .runOnQueue(Queues.MAIN)
         AsyncFunction("local") { op: String, body: String -> Local.run(context, op, body) }
         AsyncFunction("launch") { tool: String, target: String, detail: String, at: Double ->
-                // Android lets the enabled service open apps while Saathi is behind another one.
-                val from: Context = if (focused) activity else AssistService.current ?: activity
-                Actions.launch(from, tool, target, detail, at.toLong())
+                Actions.launch(launcher, tool, target, detail, at.toLong())
             }
             .runOnQueue(Queues.MAIN)
         AsyncFunction("installed") { Actions.installed(context) }
         AsyncFunction("install") { name: String -> AssistService.current?.install(name).orEmpty() }
-            .runOnQueue(Queues.MAIN)
-        AsyncFunction("front") { listen: Boolean ->
-                AssistService.current?.open(listen)
-                Unit
-            }
             .runOnQueue(Queues.MAIN)
         // JavaScript timers pause while another app is in front. This one does not.
         AsyncFunction("wait") { ms: Int, promise: Promise ->
@@ -176,6 +193,14 @@ class SaathiModule : Module() {
             }
             .runOnQueue(Queues.MAIN)
         OnActivityResult { _, result ->
+            if (result.requestCode == LiveService.REQUEST) {
+                val data = result.data
+                main.post {
+                    if (result.resultCode == android.app.Activity.RESULT_OK && data != null)
+                        LiveService.current?.begin(data)
+                    else LiveService.current?.end()
+                }
+            }
             if (result.requestCode == 7315) {
                 val pending = picker
                 picker = null

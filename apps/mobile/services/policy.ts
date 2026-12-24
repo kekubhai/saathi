@@ -110,11 +110,10 @@ export function policy(p: Plan, cloud: boolean) {
   // Only shows a list on this phone. The names never leave it.
   if (p.tool === "list_apps") return "allow";
   if (cloud && accessTools.includes(p.tool)) return "deny";
-  // Your own spoken words may open any installed app. A cloud plan may not.
+  // A name only. Android opens it only if that app is installed.
   if (
     p.tool === "open_app" &&
-    !apps.includes(p.target) &&
-    (cloud || !/^[\p{L}\p{M}\p{N} .&'+-]{2,40}$/u.test(p.target))
+    !/^[\p{L}\p{M}\p{N} .&'+-]{2,40}$/u.test(p.target)
   )
     return "deny";
   if (
@@ -144,9 +143,9 @@ export function policy(p: Plan, cloud: boolean) {
     !p.detail.trim()
   )
     return "clarify";
+  // Opening a search, a draft or the dialer changes nothing. The user still
+  // presses Send, Call or Install there.
   if (
-    cloud ||
-    phoneTools.includes(p.tool) ||
     [
       "create_alarm",
       "create_reminder",

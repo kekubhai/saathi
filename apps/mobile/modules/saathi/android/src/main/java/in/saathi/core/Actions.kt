@@ -116,6 +116,15 @@ object Actions {
                 // Only from a tap in the app list. Plans cannot name this.
                 "package" -> a.packageManager.getLaunchIntentForPackage(target) ?: return "missing"
                 "open_settings" -> Intent(Settings.ACTION_SETTINGS)
+                "overlay" ->
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + a.packageName),
+                    )
+                "front" ->
+                    a.packageManager
+                        .getLaunchIntentForPackage(a.packageName)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP) ?: return "missing"
                 "access" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 "permissions" ->
                     Intent(
@@ -129,10 +138,10 @@ object Actions {
                     Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", phone(target), null))
                         .putExtra("sms_body", detail)
                 "draft_whatsapp_message" -> {
-                    val n = phone(target).removePrefix("+")
+                    val n = PhoneContacts.international(a, target)?.removePrefix("+") ?: return "country"
                     view(
                         "https://wa.me/" +
-                            (if (n.length == 10) "91$n" else n) +
+                            n +
                             "?text=" +
                             Uri.encode(detail),
                         "whatsapp",
@@ -170,6 +179,12 @@ object Actions {
                 else -> return "unsupported"
             }
         if (a !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Android blocks opening apps from behind another app without one of these permissions.
+        val live = LiveService.current
+        if (live != null && !NotchService.inside && AssistService.current == null && !NotchService.allowed(a)) {
+            live.offerLaunch(intent)
+            return "notification"
+        }
         fun send(i: Intent) =
             try {
                 a.startActivity(i)

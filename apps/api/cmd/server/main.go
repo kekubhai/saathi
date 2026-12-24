@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -137,7 +139,7 @@ func decode(r *http.Request, v any) bool {
 }
 func language(s string) bool { return s == "en-IN" || s == "hi-IN" || s == "bn-IN" }
 func valid(r p.Request) bool {
-	if len(r.History) > 2 {
+	if len(r.History) > 2 || len(r.Task) > 480 || p.Sensitive.MatchString(r.Task) {
 		return false
 	}
 	for _, h := range r.History {
@@ -188,11 +190,27 @@ func (a *api) account() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(a
 func (a *api) interpret(ctx context.Context, r p.Request) (obj, error) {
 	return a.generate(ctx, r, nil)
 }
+// Screen images need a provider set up for them and a private server token.
+func (a *api) vision() bool {
+	sdk, ok := a.brain.(p.SDK)
+	return ok && sdk.Vision && len(a.token) >= 32
+}
+func (a *api) frame(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	if !a.vision() || len(b) > 256*1024 {
+		return false
+	}
+	c, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	return err == nil && c.Width > 0 && c.Height > 0 && c.Width <= 1024 && c.Height <= 1024
+}
 func (a *api) generate(ctx context.Context, r p.Request, emit func(string) error) (obj, error) {
-	if !valid(r) {
+	if !valid(r) || !a.frame(r.Frame) {
 		return nil, p.Invalid
 	}
 	rate := num("LLM_PER_TOKEN", 0)
+	day := time.Now().UTC().Format("2006-01-02")
 	if !a.reserve(ctx, rate*4096, 0, 0) {
 		return nil, errors.New("quota")
 	}
@@ -204,8 +222,19 @@ func (a *api) generate(ctx context.Context, r p.Request, emit func(string) error
 	} else {
 		plan, t, e = a.brain.Interpret(ctx, r)
 	}
-	if a.db != nil && t > 0 {
-		_, _ = a.db.Exec(ctx, "UPDATE usage_daily SET tokens=tokens+$1 WHERE day=$2 AND account=$3", t, time.Now().UTC().Format("2006-01-02"), a.account())
+	// A finished turn costs what the provider reported. Keep the full reservation
+	// when an error or cancellation leaves the real usage unknown.
+	if e == nil && t > 0 {
+		delta := (t - 4096) * rate
+		if a.db != nil {
+			_, _ = a.db.Exec(ctx, "UPDATE usage_daily SET tokens=tokens+$1, reserved=GREATEST(0,reserved+$4) WHERE day=$2 AND account=$3", t, day, a.account(), delta)
+		} else {
+			a.mu.Lock()
+			if a.day == day {
+				a.cost = max(0, a.cost+delta)
+			}
+			a.mu.Unlock()
+		}
 	}
 	return obj{"plan": plan, "tokens": t, "estimated_micro_inr": rate * t, "mock": a.mock}, e
 }
@@ -303,6 +332,9 @@ func (a *api) singleAccount() http.Handler {
 					return
 				}
 				size := int64(8192)
+				if a.vision() && strings.HasSuffix(r.URL.Path, "/assistant/stream") {
+					size = 360 * 1024
+				}
 				if strings.HasSuffix(r.URL.Path, "/transcribe") {
 					size = 960044
 				}
@@ -319,7 +351,7 @@ func (a *api) singleAccount() http.Handler {
 				case p.Unset:
 					provider = ""
 				}
-				send(w, 200, obj{"mock": a.mock, "reasoning": provider, "speech": a.speech("STT_PER_SECOND") && a.speech("TTS_PER_CHARACTER"), "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
+				send(w, 200, obj{"mock": a.mock, "vision": a.vision(), "reasoning": provider, "speech": a.speech("STT_PER_SECOND") && a.speech("TTS_PER_CHARACTER"), "max_seconds": min(30, num("MAX_AUDIO_DURATION_SECONDS", 30))})
 			})
 		}
 		for _, path := range []string{"interpret", "chat", "clarify"} {

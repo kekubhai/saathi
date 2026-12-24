@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -13,6 +14,14 @@ import java.util.Locale
 
 /** Speaks with an offline Android voice. play() is only for audio the user opted in to. */
 class Speech(private val context: Context) {
+    companion object {
+        @Volatile private var active: Speech? = null
+        @Volatile private var endedAt = 0L
+
+        /** True while Saathi speaks and for a moment after, when a microphone could hear it. */
+        fun talking() = active != null || SystemClock.elapsedRealtime() - endedAt < 600
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
     private var player: AudioTrack? = null
@@ -41,6 +50,10 @@ class Speech(private val context: Context) {
         completion = null
         player?.release()
         player = null
+        if (active === this) {
+            active = null
+            endedAt = SystemClock.elapsedRealtime()
+        }
         done?.invoke(ok)
     }
 
@@ -68,6 +81,7 @@ class Speech(private val context: Context) {
     /** Resolves when playback ends or is stopped, like speak(). Call on the main thread. */
     fun play(encoded: String, done: (Boolean) -> Unit) {
         stop()
+        active = this
         completion = done
         try {
             val clip = Clip(Base64.decode(encoded, Base64.DEFAULT))
@@ -109,6 +123,7 @@ class Speech(private val context: Context) {
 
     fun speak(text: String, lang: String, rate: Float, done: (Boolean) -> Unit = {}) {
         stop()
+        active = this
         completion = done
         main.postDelayed(timeout, 90000)
         queued = {

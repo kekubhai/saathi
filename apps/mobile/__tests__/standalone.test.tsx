@@ -18,7 +18,12 @@ jest.mock("react-native-reanimated", () => require("../test-support/motion"));
 jest.mock("expo-modules-core", () => ({
   requireNativeModule: () => ({
     connected: () => false,
-    enabled: () => false,
+    startLive: jest.fn(),
+    isLive: () => false,
+    guide: jest.fn(),
+    canOverlay: () => false,
+    notchRunning: () => false,
+    canReadContacts: () => false,
     addListener: () => ({ remove: jest.fn() }),
     takeTap: () => false,
     local: jest.fn(),

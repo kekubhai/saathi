@@ -5,6 +5,9 @@ import { schema, type Language, type Plan } from "./policy";
 export type Exchange = { question: string; answer: string };
 export type Prompt = {
   text: string;
+  /** One shared screen image as base64 JPEG. Only while the user shares it. */
+  frame?: string;
+  task?: string;
   language: Language;
   pending: string;
   now: string;

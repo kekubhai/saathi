@@ -42,6 +42,8 @@ With the new example, set **one** key and run `go run ./cmd/server`. The default
 
 Sarvam is only used when `AI_PROVIDER=sarvam` is set, because its key may be present just for speech. It calls [Sarvam Token Factory](https://docs.sarvam.ai/api/token-factory), which also hosts other open models. Set `AI_MODEL` to use one.
 
+Set `AI_VISION=true` only if the chosen model accepts images and users should be able to share their screen (Android 14+). It is off by default and never applies to Sarvam.
+
 For OpenAI-compatible services, use the provider's API root, omitting `/chat/completions`. For example, a local model server accepting a bearer token could use the following settings with its own model ID.
 
 ```dotenv

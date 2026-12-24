@@ -48,7 +48,7 @@ class VoicePill(context: Context) : TextView(context) {
         bounce.setStartValue(0.86f).start()
     }
 
-    fun update(state: String, active: Boolean) {
+    fun update(state: String, active: Boolean, cue: String? = null) {
         busy = active
         accent = when (state) {
             "Listening" -> 0xffffbd72.toInt()
@@ -56,14 +56,18 @@ class VoicePill(context: Context) : TextView(context) {
             "Error" -> 0xffff9c87.toInt()
             else -> 0xff80e9b9.toInt()
         }
-        text = when (state) {
+        val status = when (state) {
+            "Screen" -> "Mic + screen"
+            "App" -> "Mic + app"
             "Performing" -> "Acting"
-            "Listening", "Thinking", "Observing", "Speaking" -> state
+            "Connecting", "Paused", "Listening", "Thinking", "Observing", "Speaking" -> state
             "Error" -> "Try again"
             "Confirm" -> "Review"
             else -> "Saathi"
         }
-        val hint = if (busy) "Stop" else "Tap to talk"
+        text = if (cue == null) status else if (active) "$status · $cue" else cue
+        if (cue != null) accent = 0xffffbd72.toInt()
+        val hint = if (busy) "Stop session" else "Tap to talk"
         contentDescription = "Saathi · $text. $hint, hold for options"
     }
 
