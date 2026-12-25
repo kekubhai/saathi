@@ -36,9 +36,5 @@ const config: ExpoConfig = {
     ],
     "./plugins/android.js",
   ],
-  // Lets the browser preview live under a subpath, e.g. EXPO_BASE_URL=/demo for the website.
-  ...(process.env.EXPO_BASE_URL
-    ? { experiments: { baseUrl: process.env.EXPO_BASE_URL } }
-    : {}),
 };
 export default config;

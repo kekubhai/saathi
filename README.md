@@ -6,6 +6,8 @@ Say "Mummy ko call lagao" or "Kal subah 8 baje dawa ka reminder laga do". Saathi
 
 Built with an Expo development client, native Kotlin modules and a Go API. Entry for the Sarvam Year-End Hackathon (25 to 30 December 2026).
 
+**Website:** https://saathi-twobytes.vercel.app · **Download the APK:** [Saathi.apk](https://github.com/kekubhai/saathi/releases/latest/download/Saathi.apk) (Android 7+, newest release)
+
 ## Where Sarvam is used
 
 | Sarvam product | What it does in Saathi | Code |
@@ -42,6 +44,12 @@ flowchart LR
 - Automated checks cover the app (Jest, TypeScript), the AI worker (Node), the Go API and the Kotlin module.
 - The hosted API answered its health and readiness checks on 25 December 2026.
 - The current version has **not yet been tested on a physical phone**. See [testing](docs/testing.md).
+
+## Website and APK builds
+
+- The landing page is plain HTML in [site/public](site/public). Vercel serves it from the `site` folder (project `saathi-app`) and redeploys on every push to `main`.
+- To add the demo video, put it at `site/public/media/demo.mp4` (portrait, ideally under 8 MB). The page swaps its animation for the video automatically.
+- [GitHub Actions](.github/workflows/android-apk.yml) builds the APK on every pull request and push to `main`. To publish one, create a release on GitHub or push a tag like `apk-v0.2.1`, and the workflow attaches `Saathi.apk` to it. The download link above always points to the newest release.
 
 ## Set up and run (PowerShell)
 
