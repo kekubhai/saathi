@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import { quiet } from "./voice";
 import { choiceIndex, contactMatches, contactPrompt } from "./contacts";
 import { textEngine } from "./ai";
+import { log } from "./log";
 import {
   native,
   useMemory,
@@ -30,6 +31,8 @@ import {
   reminderID,
   unsafe,
   type Language,
+  type Plan,
+  type Tool,
 } from "./policy";
 import { SentenceQueue } from "./stream";
 import { sarvam, synthesize, transcribe } from "./sarvam";
@@ -147,6 +150,11 @@ function reply(
   shareable = !privateData,
 ) {
   check(signal);
+  log("said", {
+    text: shareable ? text : "[private]",
+    ...(pending ? { waiting_for: pending.step } : {}),
+    ...(error ? { error } : {}),
+  });
   turn("assistant", text, privateData, shareable);
   const manual =
     pending?.step === "contact" &&
@@ -230,6 +238,11 @@ export function interruptTurn() {
 }
 let ending: string | undefined;
 export function onLive({ action, text, language, overlap }: LiveEvent) {
+  if (action !== "transcript")
+    log("listening", {
+      state: action,
+      ...(action === "speechError" ? { problem: text, error: true } : {}),
+    });
   if (action === "interrupt") interruptTurn();
   else if (action === "connecting") set({ live: "connecting" });
   else if (action === "live")
@@ -325,6 +338,11 @@ export async function mic() {
     if (s.aborted) return;
     const listening = useAssistant.getState().phase === "Listening";
     const code = (e as { code?: string } | null)?.code;
+    if (code !== "STOPPED")
+      log("mic", {
+        problem: code ?? (e instanceof Error ? e.message : "unknown"),
+        error: true,
+      });
     quiet();
     if (listening && code === "STOPPED") {
       stop();
@@ -399,6 +417,23 @@ const agrees =
   /^(yes|yeah|yep|ok|okay|sure|haan|ha|ji|haan ji|theek hai|confirm|हाँ|हां|जी|हाँ जी|हां जी|ठीक है|হ্যাঁ|হ্যা|ঠিক আছে)( please)?[.!।]?$/i;
 const endLive =
   /^(?:stop(?: (?:listening|sharing|talking|the session))?|(?:end|close) (?:the )?(?:session|sharing)|(?:sunna|सुनना) (?:band karo|बंद करो)|रुको|শোনা বন্ধ করো|বন্ধ করো)[.!।]?$/i;
+/** The activity log never keeps what these are about. */
+const personalTools: Tool[] = [
+  ...phoneTools,
+  "search_contacts",
+  "create_reminder",
+  "delete_reminder",
+  "prepare_calendar_event",
+  "prepare_uber_ride",
+  "search_location",
+  "speak_text",
+];
+const about = (p: Plan) => ({
+  tool: p.tool,
+  ...(p.target
+    ? { target: personalTools.includes(p.tool) ? "[private]" : p.target }
+    : {}),
+});
 const which = (list: Contact[]) =>
   words("Which one? ", "कौन सा? ", "কোনটি? ") +
   contactPrompt(list) +
@@ -431,8 +466,10 @@ export async function submit(
       (live.overlap &&
         heard.length >= 8 &&
         said.some((words) => words.includes(heard)))
-    )
+    ) {
+      log("ignored", { why: "sounded like Saathi" });
       return;
+    }
     // A question read aloud can contain "yes". Wait for a clear, separate one.
     // Asking again by voice could hear itself, so only the button shows the hint.
     if (
@@ -440,6 +477,7 @@ export async function submit(
       previous &&
       (agrees.test(text) || installIt.test(text))
     ) {
+      log("ignored", { why: "yes was spoken over the question" });
       native.guide(previous.step);
       return;
     }
@@ -464,6 +502,7 @@ export async function submit(
   phase("Thinking");
   try {
     if (unsafe.test(text)) {
+      log("heard", { text: "[hidden]", refused: true });
       say("I cannot handle PINs, passwords, OTPs or payments.");
       return;
     }
@@ -477,6 +516,16 @@ export async function submit(
       stop();
       return;
     }
+    // A name, address or message can be the answer to Saathi's own question.
+    const personal =
+      !!selected ||
+      !!picked ||
+      (!!matched && personalTools.includes(matched.tool)) ||
+      (!matched &&
+        !!previous &&
+        !["confirm", "install"].includes(previous.step));
+    log("heard", { text: personal ? "[private]" : text, live: !!live });
+    if (matched) log("understood", { by: "phone", ...about(matched) });
     const yes = agrees.test(text);
     if (!selected && !picked && previous?.candidates && !matched) {
       const list = previous.candidates;
@@ -516,6 +565,7 @@ export async function submit(
         name = await native.install(previous.p.target);
       }
       check(s);
+      log("install", { pressed: !!name, ...(name ? {} : { error: true }) });
       if (name)
         say(
           words(
@@ -571,12 +621,19 @@ export async function submit(
       pending = { p: matched, cloud: false, step: "confirm" };
     } else {
       if (!cloudEnabled()) {
+        log("ai_off");
         say(
-          words(
-            "I can’t do that yet. Try “Open WhatsApp” or “Play old Hindi songs”.",
-            "यह मैं अभी नहीं कर सकता। कहें “व्हाट्सएप खोलो”।",
-            "এটা এখনও পারি না। বলুন “ইউটিউব খোলো”।",
-          ),
+          canUseCloud
+            ? words(
+                "I need AI for that, and it is off. Turn on “AI answers and commands” in Settings.",
+                "इसके लिए एआई चाहिए, जो बंद है। सेटिंग्स में “AI answers and commands” चालू करें।",
+                "এর জন্য এআই লাগবে, সেটি বন্ধ আছে। সেটিংসে “AI answers and commands” চালু করুন।",
+              )
+            : words(
+                "I can’t do that yet. Try “Open WhatsApp” or “Play old Hindi songs”.",
+                "यह मैं अभी नहीं कर सकता। कहें “व्हाट्सएप खोलो”।",
+                "এটা এখনও পারি না। বলুন “ইউটিউব খোলো”।",
+              ),
           undefined,
           true,
           true,
@@ -607,6 +664,7 @@ export async function submit(
             notice: "Install an offline voice in Android settings.",
           }),
       );
+      const asked = Date.now();
       const { plan, mock: demo } = await textEngine.respond(
         {
           text,
@@ -630,6 +688,12 @@ export async function submit(
         },
       );
       check(s);
+      log("understood", {
+        by: "ai",
+        ...about(plan),
+        ms: Date.now() - asked,
+        ...(plan.tool === "answer" && !personal ? { text: plan.detail } : {}),
+      });
       if (plan.tool === "answer" && policy(plan, true) === "allow" && !demo) {
         set({
           context: [...history, { question: text, answer: plan.detail }].slice(
@@ -666,6 +730,7 @@ export async function submit(
       ].includes(p.tool)
     )
       decision = "confirm";
+    log("decision", { result: approved ? "approved" : decision });
     if (decision === "deny") {
       say("For safety, please do that directly.");
       return;
@@ -932,6 +997,11 @@ export async function submit(
       }
       check(s);
       const outcome = await native.assist(p.tool, lang());
+      log("opened", {
+        tool: p.tool,
+        result: outcome,
+        ...(outcome === "Requested" ? {} : { error: true }),
+      });
       if (outcome !== "Requested") say("I can’t do that on this screen.");
       else phase("Completed");
       return;
@@ -965,6 +1035,11 @@ export async function submit(
       );
       status = "dispatched";
     }
+    log("opened", {
+      tool: p.tool,
+      result: status,
+      ...(status === "dispatched" ? {} : { error: true }),
+    });
     check(s);
     if (status === "notification") {
       say(
@@ -1117,6 +1192,10 @@ export async function submit(
     );
   } catch (e) {
     if (s.aborted) return;
+    log("failed", {
+      during: useAssistant.getState().phase,
+      problem: e instanceof Error ? e.message : "unknown",
+    });
     // A broken stream cannot keep speaking after the error or dispatch a tool.
     const recovery = runs.start();
     native.stop();

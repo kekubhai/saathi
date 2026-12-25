@@ -3,13 +3,13 @@ const config: ExpoConfig = {
   name: process.env.APP_NAME || "Saathi",
   slug: "saathi",
   scheme: "saathi",
-  version: "0.2.0",
+  version: "0.3.0",
   icon: "./assets/mark.png",
   userInterfaceStyle: "automatic",
   orientation: "portrait",
   android: {
     package: "dev.saathi.assistant",
-    versionCode: 4,
+    versionCode: 5,
     allowBackup: false,
     permissions: [
       "RECORD_AUDIO",

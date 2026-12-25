@@ -296,8 +296,10 @@ func (a *api) singleAccount() http.Handler {
 			w.Header().Set("X-Request-ID", id)
 			w.Header().Set("Cache-Control", "no-store")
 			start := time.Now()
+			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			w = ww
 			defer func() {
-				slog.Info("request", "id", id, "route", chi.RouteContext(r.Context()).RoutePattern(), "ms", time.Since(start).Milliseconds())
+				slog.Info("request", "id", id, "status", ww.Status(), "route", chi.RouteContext(r.Context()).RoutePattern(), "ms", time.Since(start).Milliseconds())
 			}()
 			ctx, cancel := context.WithTimeout(r.Context(), a.timeout)
 			defer cancel()
@@ -305,6 +307,7 @@ func (a *api) singleAccount() http.Handler {
 		})
 	})
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) { send(w, 200, obj{"ok": true}) })
+	r.Get("/logs", showLogs)
 	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
 		if a.db != nil && a.db.QueryRow(r.Context(), "SELECT count(*) FROM usage_daily WHERE false").Scan(new(int)) != nil {
 			fail(w, 503, "check_database_and_migrations")
@@ -338,10 +341,14 @@ func (a *api) singleAccount() http.Handler {
 				if strings.HasSuffix(r.URL.Path, "/transcribe") {
 					size = 960044
 				}
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					size = 64 * 1024
+				}
 				r.Body = http.MaxBytesReader(w, r.Body, size)
 				next.ServeHTTP(w, r)
 			})
 		})
+		a.eventRoutes(r)
 		for _, path := range []string{"/providers/status", "/config"} {
 			r.Get(path, func(w http.ResponseWriter, r *http.Request) {
 				provider := "mock"

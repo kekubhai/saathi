@@ -138,3 +138,7 @@ Opening apps, searches, the dialer and message drafts no longer asks first. Remi
 Checks run: 93 Jest tests, TypeScript, 20 Kotlin tests with a full compile of the native module, Go tests and vet, six Node tests, an Android bundle export and a clean prebuild. Run a clean prebuild before the next APK, because an old generated android folder removes the floating button permission.
 
 **Not tested:** any phone. No APK has been built from this version and the live server has not been updated. Each spoken turn, AI request and Sarvam reply counts towards the 100 requests a day, so continuous listening can use it up quickly.
+
+## Activity log (24 December 2026)
+
+Added `POST /api/v1/events`, `GET /api/v1/events`, `POST /api/v1/events/clear` and the `/logs` page, with migration `002_events.sql` applied to the live database. The app sends steps only while "Share activity log" is on. Request logs now include the status code. When AI is off, Saathi says so instead of only refusing. App version 0.3.0 (5). 98 Jest tests, the Go tests and 6 Node tests passed, and the live server saved, hid, returned and cleared test rows. Not yet tested from a phone.

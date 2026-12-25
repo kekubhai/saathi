@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Saathi activity</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f4;--card:#fff;--ink:#17231d;--soft:#5c6a62;--line:#dfe5df;--green:#176b52;--red:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#111714;--card:#1a221e;--ink:#eaf1ec;--soft:#9fb0a6;--line:#2c3832;--green:#7fd0b0;--red:#ff9d94}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:860px;padding:24px 16px 60px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{font-size:24px;margin:0 0 4px}p{color:var(--soft);margin:0 0 16px}
+form,.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+input{flex:1;min-width:200px}input,button{font:inherit;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+button{cursor:pointer}button.main{background:#176b52;border-color:#176b52;color:#fff}
+ol{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:86px 110px 1fr;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+time{color:var(--soft);font-variant-numeric:tabular-nums}b{color:var(--green);font-weight:600}.bad b{color:var(--red)}span{overflow-wrap:anywhere}
+li.day{display:block;color:var(--soft);font-weight:600;padding-top:20px}
+@media(max-width:560px){li{grid-template-columns:78px 1fr}li span{grid-column:1/-1}}
+[hidden]{display:none!important}
+</style>
+<h1>Saathi activity</h1>
+<p id="info" role="status">What the app heard, understood and did. Kept for 7 days.</p>
+<form id="login"><input id="token" type="password" autocomplete="off" aria-label="Access token" placeholder="Access token" required><button class="main">Show activity</button></form>
+<div class="bar" id="bar" hidden><button id="refresh">Refresh</button><button id="out">Forget token</button></div>
+<ol id="list"></ol>
+<script>
+const $=id=>document.getElementById(id);let token=sessionStorage.getItem("t")||"",timer;
+const names={heard:"Heard",understood:"Understood",decision:"Safety",opened:"Action",install:"Install",said:"Saathi said",failed:"Failed",ai_off:"AI is off",settings:"Settings",listening:"Listening",ignored:"Ignored",mic:"Mic"};
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+function draw(events){
+  const list=$("list");list.replaceChildren();let day="";
+  for(const e of events){const d=new Date(e.at),on=d.toDateString();
+    if(on!==day){day=on;const h=el("li",on);h.className="day";list.append(h)}
+    const li=document.createElement("li");if(["failed","ai_off"].includes(e.event)||e.detail.error===true)li.className="bad";
+    const {text,...rest}=e.detail;const extra=Object.entries(rest).map(([k,v])=>k.replaceAll("_"," ")+": "+v).join(" · ");
+    li.append(el("time",d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false})),el("b",names[e.event]||e.event),el("span",[text?"“"+text+"”":"",extra].filter(Boolean).join("  ")));list.append(li)}
+}
+async function load(){
+  clearTimeout(timer);
+  try{const r=await fetch("/api/v1/events?limit=300",{headers:{Authorization:"Bearer "+token}});
+    if(r.status===401){forget();$("info").textContent="That token was not accepted.";return}
+    if(!r.ok)throw Error();const {events}=await r.json();sessionStorage.setItem("t",token);
+    $("login").hidden=true;$("bar").hidden=false;draw(events);
+    $("info").textContent=events.length?"Newest first. Updates every 10 seconds.":"Nothing yet. In Saathi, open Settings and turn on “Share activity log”.";
+  }catch{$("info").textContent="Could not load the log. Trying again."}
+  if(!document.hidden)timer=setTimeout(load,10000)
+}
+function forget(){clearTimeout(timer);token="";sessionStorage.removeItem("t");$("list").replaceChildren();$("login").hidden=false;$("bar").hidden=true}
+$("login").onsubmit=e=>{e.preventDefault();token=$("token").value.trim();$("token").value="";load()};
+$("refresh").onclick=load;$("out").onclick=forget;document.onvisibilitychange=()=>{if(!document.hidden&&token)load()};
+if(token)load();
+</script>
+</html>
