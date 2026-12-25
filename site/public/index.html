@@ -56,8 +56,9 @@
   .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: var(--mint); color: var(--deep); font-size: 14px; font-weight: 600; }
   .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulse 1.6s infinite; }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(23,107,82,.5); } 100% { box-shadow: 0 0 0 10px rgba(23,107,82,0); } }
-  .hero h1 { font-size: clamp(44px, 6.4vw, 76px); font-weight: 800; letter-spacing: -1px; margin: 18px 0 14px; }
-  .hero h1 .rot { display: inline-block; color: var(--green); min-width: 4ch; }
+  .hero h1 .nw { white-space: nowrap; }
+  .hero h1 { font-size: clamp(40px, 5.6vw, 68px); font-weight: 800; letter-spacing: -1px; margin: 18px 0 14px; }
+  .hero h1 .rot { display: inline-block; color: var(--green); }
   .hero h1 .rot span { display: inline-block; animation: rise .5s ease both; }
   @keyframes rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
   .lede { font-size: 19px; color: var(--muted); max-width: 34em; margin: 0 0 26px; }
@@ -89,9 +90,9 @@
   .screen .micbtn svg { width: 28px; height: 28px; }
   .screen.listening .micbtn { animation: pulse 1.2s infinite; }
   .phone .tag { position: absolute; left: 50%; bottom: -44px; transform: translateX(-50%); white-space: nowrap; font-size: 13px; color: var(--muted); }
-  .bubble { position: absolute; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 10px 14px; font-size: 14px; box-shadow: 0 14px 30px -18px rgba(0,0,0,.35); max-width: 220px; animation: rise .6s ease both; }
+  .bubble { position: absolute; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 10px 14px; font-size: 14px; box-shadow: 0 14px 30px -18px rgba(0,0,0,.35); max-width: 220px; animation: rise .6s ease both; z-index: 3; white-space: nowrap; }
   .bubble small { display: block; color: var(--muted); font-size: 12px; }
-  .b1 { left: -150px; top: 90px; } .b2 { right: -140px; top: 300px; animation-delay: .3s; }
+  .b1 { left: -190px; top: 120px; } .b2 { right: -170px; top: 360px; animation-delay: .3s; }
   @media (max-width: 1100px) { .bubble { display: none; } }
 
   /* Sections */
@@ -193,7 +194,7 @@
   <div class="wrap">
     <div>
       <span class="pill"><span class="dot"></span> Sarvam Year-End Hackathon 2026</span>
-      <h1>Your phone,<br />in your <span class="rot" id="rot"><span>language</span></span>.</h1>
+      <h1>Your phone,<br />in your <span class="nw"><span class="rot" id="rot"><span>language</span></span>.</span></h1>
       <p class="lede">Saathi is a voice assistant for Android that gets everyday phone tasks done in <b>Hindi, Bengali and English</b>. Say <b>“Mummy ko call lagao”</b> and it gets the call ready. You stay in control.</p>
       <div class="ctas">
         <a class="btn primary" href="https://github.com/kekubhai/saathi/releases/latest/download/Saathi.apk">
