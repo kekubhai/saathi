@@ -1,8 +1,49 @@
 # Saathi
 
-Voice and text assistant for Android, built with an Expo development client and a Go API. A tap starts listening: one command, or a conversation of up to ten minutes that continues over other apps. The phone decides which actions are permitted. Users finish calls, messages, orders and rides in the destination app.
+**A voice assistant for Android that gets everyday phone tasks done in Hindi, Bengali and English.**
 
-## Run from PowerShell
+Say "Mummy ko call lagao" or "Kal subah 8 baje dawa ka reminder laga do". Saathi prepares the action, and you stay in control: calls, messages, orders and rides are finished by you in the destination app.
+
+Built with an Expo development client, native Kotlin modules and a Go API. Entry for the Sarvam Year-End Hackathon (25 to 30 December 2026).
+
+## Where Sarvam is used
+
+| Sarvam product | What it does in Saathi | Code |
+|---|---|---|
+| Saaras (`saaras:v4`) speech to text | Turns speech into text in live voice and in the optional Sarvam voice | [providers.go](apps/api/internal/providers/providers.go) |
+| Bulbul (`bulbul:v3`) text to speech | Optional voices (Shubh, Ritu) that read AI answers and status messages | [providers.go](apps/api/internal/providers/providers.go), [sarvam.ts](apps/mobile/services/sarvam.ts) |
+| Sarvam 105B (`sarvam-105b-conversations`) | Answers questions and proposes one phone action, when `AI_PROVIDER=sarvam` | [sdk.go](apps/api/internal/providers/sdk.go) |
+
+## What it does
+
+- **Talk over any app.** A floating button, with live sessions of up to ten minutes.
+- **Indian languages.** Known commands run on the phone in Hindi, Hinglish, Bengali and English.
+- **Everyday actions.** Open apps, call, draft WhatsApp messages, set reminders and alarms, open Maps, YouTube and Uber.
+- **Safe by design.** AI can only propose an action; the phone validates it against its own policy. Contacts are matched on the phone.
+
+## How it works
+
+```mermaid
+flowchart LR
+  U[You speak] --> P[Android app]
+  P -->|known command| A[Phone action]
+  P -->|one spoken turn| G[Go API]
+  G --> S[Saaras]
+  S -->|transcript| P
+  P -->|unmatched request| G
+  G --> L[Sarvam 105B]
+  L -->|answer or proposed action| P
+  G --> B[Bulbul]
+  B -->|audio| P
+```
+
+## Status
+
+- Automated checks cover the app (Jest, TypeScript), the AI worker (Node), the Go API and the Kotlin module.
+- The hosted API answered its health and readiness checks on 25 December 2026.
+- The current version has **not yet been tested on a physical phone**. See [testing](docs/testing.md).
+
+## Set up and run (PowerShell)
 
 Start a terminal at the repository root with Node 22+ and Go 1.25.4+. For live AI, set one provider key in `apps/api/.env` after copying the example and restart the API. See [provider configuration](docs/setup.md#providers-and-quotas).
 
