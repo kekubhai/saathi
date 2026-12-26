@@ -1,0 +1,100 @@
+# Builds the Android APK in the cloud.
+# Every push to main and every pull request that touches the app builds it and keeps it as a run artifact.
+# To publish it, push a tag that starts with "apk-v" (for example apk-v0.2.1), or create a release on GitHub.
+# The APK is attached to that release as Saathi.apk, so
+# https://github.com/kekubhai/saathi/releases/latest/download/Saathi.apk always serves the newest one.
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["apk-v*"]
+    paths-ignore: ["site/**", "docs/**", "**/*.md"]
+  pull_request:
+    paths: ["apps/mobile/**", ".github/workflows/android-apk.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Only the public Saathi API address goes into the app. Keys stay on the server.
+      EXPO_PUBLIC_API_URL: https://saathi-api-two.vercel.app
+      NODE_ENV: production
+      EXPO_NO_DOTENV: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.1.12297006" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Install JavaScript dependencies
+        working-directory: apps/mobile
+        run: NODE_ENV=development npm ci --no-audit --no-fund
+
+      - name: Generate the Android project
+        working-directory: apps/mobile
+        run: npx expo prebuild -p android --no-install
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the release APK
+        working-directory: apps/mobile/android
+        run: ./gradlew :app:assembleRelease "-PreactNativeArchitectures=arm64-v8a,armeabi-v7a" --no-daemon --max-workers=4
+
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk out/Saathi.apk
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Saathi-apk
+          path: out/Saathi.apk
+          retention-days: 30
+
+      - name: Attach the APK to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" out/Saathi.apk --clobber
+
+      - name: Publish the release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/apk-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" out/Saathi.apk \
+            --title "Saathi ${TAG#apk-v} (Android demo build)" \
+            --notes "Android APK for 64-bit and 32-bit ARM phones (Android 7+), built in the cloud by GitHub Actions from commit ${GITHUB_SHA::7}.
+
+          - Talks to the hosted Saathi API. AI answers need a server access token entered in Settings. Known commands (open apps, call, reminders, Maps, YouTube) work without one.
+          - Signed with the standard React Native debug key, so Android asks you to allow installs from your browser. Not from the Play Store.
+          - Not yet tested on a physical phone. Please open an issue if something breaks."

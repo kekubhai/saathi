@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Saathi · Your phone, in your language</title>
+<meta name="description" content="Saathi is an Android voice assistant that gets everyday phone tasks ready in Hindi, Bengali and English. Built on Sarvam's Saaras, Bulbul and Sarvam 105B." />
+<meta property="og:title" content="Saathi · Bas boliye, Saathi saath hai" />
+<meta property="og:description" content="Say “Mummy ko call lagao”. Saathi gets it ready, you press the last button." />
+<meta property="og:image" content="https://saathi-twobytes.vercel.app/mark-512.png" />
+<meta name="theme-color" content="#ffffff" />
+<link rel="icon" href="favicon.png" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Hanken+Grotesk:wght@400;500;600&family=Tiro+Devanagari+Hindi&family=Tiro+Bangla&family=Hind:wght@400;500;600&family=Hind+Siliguri:wght@400;500;600&family=Tiro+Tamil&family=Tiro+Telugu&family=Tiro+Kannada&family=Tiro+Gurmukhi&family=Noto+Serif+Gujarati&family=Noto+Serif+Malayalam&family=Noto+Serif+Oriya&family=Noto+Naskh+Arabic&family=Noto+Sans+Ol+Chiki&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --ink:#121513; --soft:#59615c; --line:#e4e7e3; --paper:#fff;
+  --green:#176b52; --leaf:#b8f0c1; --marigold:#ffd766; --rose:#ffbfe6; --sky:#c3dbee; --maroon:#431a15; --sand:#efece4;
+  --serif:Newsreader,"Tiro Devanagari Hindi","Tiro Bangla",Georgia,serif;
+  --sans:"Hanken Grotesk",Hind,"Hind Siliguri",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+h1,h2,h3,p,figure,ol,ul{margin:0}
+h1,h2{font-family:var(--serif);font-weight:400;letter-spacing:-.025em;line-height:1.06;text-wrap:balance}
+h1[lang=hi],h1[lang=bn]{letter-spacing:0;line-height:1.24}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--green);outline-offset:3px;border-radius:8px}
+.wrap{width:min(1160px,100% - 48px);margin-inline:auto}
+
+/* Top bar */
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:84px}
+.brand{display:inline-flex;align-items:center;gap:10px;font-weight:600;font-size:20px;text-decoration:none;justify-self:start}
+.brand img{width:34px;height:34px;border-radius:10px}
+.bar nav{display:flex;gap:30px;font-size:15.5px}
+.bar nav a{text-decoration:none;color:var(--soft)} .bar nav a:hover{color:var(--ink)}
+.bar .btn{justify-self:end}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 26px;border-radius:99px;border:1.5px solid var(--ink);background:var(--ink);color:#fff;font:500 16.5px var(--sans);text-decoration:none;transition:background .2s,color .2s}
+.btn:hover{background:var(--green);border-color:var(--green)}
+.btn.line{background:transparent;color:var(--ink)} .btn.line:hover{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.sm{min-height:44px;padding:0 20px;font-size:15px}
+
+/* Hero */
+.hero{text-align:center;padding-top:34px}
+.hero h1{font-size:clamp(46px,6.3vw,84px);min-height:2.2em;display:grid;place-content:center}
+.lede{max-width:35em;margin:18px auto 26px;font-size:19px;color:#3d4540;text-wrap:balance}
+.cta{display:flex;justify-content:center;flex-wrap:wrap;gap:12px}
+.stage{position:relative;height:440px;margin-top:22px;overflow:hidden;border-bottom:1px solid var(--line)}
+.sun,.ring{position:absolute;left:50%;bottom:0;transform:translateX(-50%);border-radius:999px 999px 0 0}
+.sun{width:620px;height:310px;background:linear-gradient(#fff3c9 0,#ffe08a 60%,#ffc95c)}
+.ring{width:760px;height:380px;border:1.5px solid #f3dfa6;border-bottom:0}
+.phone{position:absolute;left:50%;top:26px;width:292px;height:600px;margin-left:-146px;padding:11px;border-radius:50px;background:#101311;box-shadow:0 30px 60px -24px rgba(67,26,21,.5)}
+.call{position:relative;height:100%;border-radius:40px;overflow:hidden;background:#2b1a14;color:#fff;text-align:left}
+.call img{position:absolute;inset:0 auto auto 0;width:100%;height:404px;object-fit:cover;object-position:38% 0}
+.call::before{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(rgba(20,12,8,.62) 0,transparent 22%,transparent 46%,rgba(20,12,8,.82) 68%)}
+.call .top{position:absolute;z-index:2;inset:20px 18px auto;display:flex;justify-content:space-between;align-items:center;font-size:13.5px;font-weight:500}
+.call .live{display:flex;align-items:center;gap:6px;padding:4px 11px;border-radius:99px;background:var(--green)}
+.call .live i{width:6px;height:6px;border-radius:50%;background:#fff}
+.call .who{position:absolute;z-index:2;left:20px;right:20px;top:300px}
+.call .who b{display:block;font:400 34px/1.1 var(--serif)} .call .who span{font-size:15px;opacity:.9}
+.dial{position:absolute;z-index:3;right:18px;top:306px;width:56px;height:56px;border-radius:50%;background:#35c56b;display:grid;place-items:center}
+.dial svg{width:25px;fill:#fff}
+
+.card{position:absolute;z-index:4;border-radius:20px;text-align:left;padding:18px 20px;color:var(--ink)}
+.card small{display:block;font-size:14px;color:rgba(18,21,19,.72);line-height:1.35}
+.say{left:7%;top:36px;width:226px;background:var(--sky)}
+.say q{quotes:"“" "”";display:block;font:400 25px/1.15 var(--serif);margin-bottom:14px}
+.bars{display:flex;align-items:center;gap:4px;height:30px}
+.bars i{width:4px;border-radius:4px;background:var(--ink);height:var(--h);transform-origin:center;animation:speak 1.1s ease-in-out infinite alternate;animation-delay:calc(var(--n)*-.17s)}
+@keyframes speak{from{transform:scaleY(.35)}to{transform:scaleY(1)}}
+.dose{left:2%;top:296px;width:258px;background:var(--marigold);display:flex;gap:16px;align-items:center}
+.dose svg{width:50px;flex:none} .dose b{font:400 32px/1.05 var(--serif);white-space:nowrap}
+.map{right:5%;top:44px;width:262px;background:var(--leaf);overflow:hidden;min-height:148px}
+.map p{font:400 25px/1.25 "Tiro Bangla",var(--serif);position:relative} .map small{max-width:84px}
+.map svg{position:absolute;right:0;bottom:-8px;width:120px}
+.wa{right:1%;top:240px;width:236px;background:#fff;border:1px solid var(--line);box-shadow:0 18px 40px -24px rgba(18,21,19,.45)}
+.wa .msg{background:#dcf5d3;border-radius:14px 14px 4px 14px;padding:10px 14px;margin:10px 0 12px;font-size:17px}
+.wa .foot{display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:500}
+.wa .foot svg{width:34px}
+.lang{position:absolute;z-index:5;left:11%;top:208px;display:flex;padding:5px;border-radius:99px;background:var(--rose)}
+.lang button{min-height:38px;border:0;background:none;border-radius:99px;padding:0 13px;font:500 15px var(--sans);color:var(--ink);cursor:pointer}
+.lang button[aria-pressed=true]{background:var(--maroon);color:#fff}
+.apps{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 32px;padding:28px 0;color:var(--soft)}
+.apps>span{width:100%;text-align:center}.apps ul{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 22px;width:100%;list-style:none;padding:0}.apps li{display:flex;align-items:center;gap:9px;font-weight:500;font-size:15.5px;color:var(--ink)}.apps .ic{width:38px;height:38px;border-radius:11px}.apps .ic img{width:23px;height:23px}
+.hd{display:flex;align-items:center;gap:10px;position:relative;margin-top:8px}.wa .hd{margin-top:0}.card .ic{width:34px;height:34px;border-radius:10px}.card .ic img{width:21px;height:21px}
+
+section{padding:112px 0}
+h2{font-size:clamp(38px,4.8vw,62px)}
+.intro{max-width:36em;margin-top:18px;font-size:19px;color:var(--soft)}
+.head{margin-bottom:48px}
+
+/* Languages */
+.langs{background:#0e3a2d;color:#f3f8ee;--serif:Newsreader,"Tiro Devanagari Hindi","Tiro Bangla","Tiro Tamil","Tiro Telugu","Tiro Kannada","Tiro Gurmukhi","Noto Serif Gujarati","Noto Serif Malayalam","Noto Serif Oriya","Noto Naskh Arabic","Noto Sans Ol Chiki",Georgia,serif}
+.langs h2{max-width:15em}.langs .intro{color:#bdd4c5}
+.try{display:grid;grid-template-columns:1.35fr 1fr;gap:64px;align-items:center}
+.tier{padding:22px 0;border-top:1px solid rgba(243,248,238,.2)}.tier:first-child{border:0;padding-top:0}
+.tier h3{font-size:16px;font-weight:500;color:#bdd4c5;margin-bottom:10px}
+.tier>div{display:flex;flex-wrap:wrap;gap:8px 10px}
+.picks button{border:0;background:none;color:#f3f8ee;font-family:var(--serif);line-height:1.35;border-radius:18px;cursor:pointer;padding:4px 16px;transition:background .2s,color .2s}
+.picks .now{font-size:clamp(34px,3.9vw,54px);background:rgba(243,248,238,.09)}
+.picks .next{font-size:clamp(24px,2.3vw,32px);box-shadow:inset 0 0 0 1px rgba(243,248,238,.26)}
+.picks button:hover{background:rgba(243,248,238,.18)}.picks button[aria-pressed=true]{background:var(--marigold);color:var(--ink);box-shadow:none}
+.langs :focus-visible{outline-color:var(--marigold)}
+.later{display:flex;flex-wrap:wrap;gap:6px 22px;font:400 21px/1.6 var(--serif);color:#bdd4c5}
+.demo{background:#fffdf4;color:var(--ink);border-radius:32px;padding:26px;min-height:462px;display:flex;flex-direction:column}
+.dtop{display:flex;justify-content:space-between;align-items:center;font-weight:600}
+.st{font-size:14px;font-weight:500;padding:4px 12px;border-radius:99px;background:var(--leaf)}.st.plan{background:var(--sand)}
+.you{font:400 clamp(32px,3.2vw,44px)/1.25 var(--serif);margin:26px 0 16px;min-height:2.5em;display:flex;align-items:flex-end}
+.demo .bars i{animation-play-state:paused;background:var(--green)}.demo[data-step="1"] .bars i,.demo.talk .bars i{animation-play-state:running}
+.opens{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid var(--line);border-radius:20px;padding:14px;margin-top:22px;transition:opacity .35s,transform .35s}
+.opens .ic{width:52px;height:52px;border-radius:15px;background:#fff}.opens .ic img{width:34px;height:34px}.opens b{display:block;font-weight:600}.opens small{font-size:14.5px;color:var(--soft)}
+.reply{margin-top:16px;font-size:18px;line-height:1.5;font-family:"Hanken Grotesk",Hind,"Hind Siliguri",var(--serif);transition:opacity .35s;min-height:1.5em;margin-bottom:22px}
+.demo[data-step="1"] .opens{opacity:0;transform:translateY(14px)}.demo[data-step="1"] .reply{opacity:0}
+.play{margin-top:auto;min-height:52px;border:0;border-radius:99px;background:var(--ink);color:#fff;font:500 16.5px var(--sans);display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer}.play:hover{background:var(--green)}.play svg{width:18px;fill:currentColor}.play:disabled{background:var(--sand);color:var(--soft);cursor:default}.play:disabled svg{display:none}
+.src{margin-top:44px;max-width:62em;font-size:15.5px;color:#bdd4c5}
+
+/* Apps */
+.ic{display:inline-grid;place-items:center;flex:none;width:44px;height:44px;border-radius:12px;background:#fff;box-shadow:0 0 0 1px rgba(18,21,19,.08)}
+.ic img{width:27px;height:27px;object-fit:contain}
+.uses{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.uses article{border-radius:24px;padding:24px;display:flex;flex-direction:column;gap:20px}
+.uses h3{display:flex;align-items:center;gap:12px;font-size:17px;font-weight:600}
+.uses .ic{width:52px;height:52px;border-radius:15px}.uses .ic img{width:32px;height:32px}
+q{quotes:"“" "”"}
+.uses q{font:400 27px/1.18 var(--serif);flex:1;text-wrap:balance}
+dl,dd{margin:0}.uses dl{border-top:1px solid rgba(18,21,19,.18);padding-top:14px;display:grid;gap:6px;font-size:16px;line-height:1.4}
+.uses dl div{display:grid;grid-template-columns:58px 1fr}.uses dt{color:rgba(18,21,19,.68)}.uses dd{font-weight:500}
+.more{margin-top:44px}.more h3{font:400 28px/1.2 var(--serif);margin-bottom:20px}
+.more ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.more li{display:grid;justify-items:start;gap:12px;font-weight:500;font-size:16px}
+.more .ic{width:60px;height:60px;border-radius:17px}.more .ic img{width:36px;height:36px}
+
+/* Steps */
+.steps{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,1fr);border-top:1.5px solid var(--ink)}
+.steps li{padding:26px 34px 0 0} .steps b{display:block;font:400 29px/1.2 var(--serif);margin-bottom:8px} .steps p{color:var(--soft)}
+
+/* Sarvam */
+.sarvam{position:relative;overflow:hidden;background:linear-gradient(#fff,#fff0bd 55%,#ffd76f)}
+.models{border-top:1.5px solid var(--ink)}
+.models>div{display:grid;grid-template-columns:1.1fr 1fr 1.5fr;gap:28px;align-items:baseline;padding:26px 0;border-bottom:1px solid rgba(18,21,19,.2)}
+.models b{font:400 clamp(30px,3.4vw,44px)/1.1 var(--serif)} .models em{font-style:normal;font-weight:600}
+
+/* Promise */
+.promise{background:var(--maroon);color:#fff5ea}
+.promise .wrap{display:grid;grid-template-columns:1.1fr 1fr;gap:72px;align-items:center}
+.promise ul{list-style:none;padding:0} .promise li{padding:20px 0;border-bottom:1px solid rgba(255,245,234,.22);color:#e8cfc3} .promise li:last-child{border:0} .promise li b{display:block;color:#fff5ea;font-weight:600;font-size:18px}
+
+/* Demo, download, code */
+#demo-video{width:min(330px,100%);aspect-ratio:9/19.5;border-radius:36px;background:#101311;display:block;margin:auto}
+.get{background:var(--leaf);border-radius:36px;padding:64px;display:grid;grid-template-columns:1.1fr 1fr;gap:64px;align-items:center}
+.get .cta{justify-content:flex-start;margin:28px 0 20px} .get ol{padding-left:24px;display:grid;gap:14px} .get ol li::marker{font-weight:600} .get .note{font-size:15.5px;color:#33463a}
+.dev{padding-top:0} .dev .wrap{display:grid;grid-template-columns:1fr 1.2fr;gap:64px;align-items:center}
+pre{margin:0;padding:26px;border-radius:24px;background:#121513;color:#e3ebe5;overflow-x:auto;font:14.5px/1.75 ui-monospace,Consolas,monospace} pre i{font-style:normal;color:#93a69a}
+footer{border-top:1px solid var(--line);padding:32px 0 44px;font-size:15px;color:var(--soft)}
+footer .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px 32px}
+
+/* One entrance: the sun comes up, then the cards arrive */
+@media (prefers-reduced-motion:no-preference){
+  .sun{animation:rise 1.3s cubic-bezier(.2,.8,.2,1) both} .phone{animation:up 1s .1s cubic-bezier(.2,.8,.2,1) both}
+  .card,.lang{animation:pop .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(.5s + var(--d)*.12s)}
+}
+@keyframes rise{from{transform:translate(-50%,70%)}} @keyframes up{from{transform:translateY(160px)}} @keyframes pop{from{opacity:0;transform:translateY(22px) scale(.96)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+
+@media (max-width:1100px){.say{left:1%}.lang{left:0}.map{right:0}.dose{left:0}}
+@media (max-width:940px){
+  .bar{grid-template-columns:1fr auto;height:72px}.bar nav{display:none}
+  .stage{height:auto;overflow:visible;border:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-bottom:12px}
+  .card,.lang{position:static;width:auto}
+  .lang{grid-column:1/-1;justify-self:center;order:-1}
+  .view{grid-column:1/-1;position:relative;height:410px;overflow:hidden;border-bottom:1px solid var(--line)}
+  .sun{width:min(480px,96%);height:240px}.ring{width:min(580px,120%);height:290px}
+  .apps{justify-content:center}
+  .apps ul{justify-content:center}.uses{grid-template-columns:1fr 1fr}.more ul{grid-template-columns:repeat(3,1fr);gap:24px 12px}
+  .try,.promise .wrap,.get,.dev .wrap{grid-template-columns:1fr;gap:40px}
+  section{padding:80px 0}
+}
+@media (min-width:941px){.view{display:contents}}
+@media (max-width:620px){
+  .wrap{width:calc(100% - 36px)}
+  .hero{padding-top:16px}.lede{font-size:18px}
+  .cta .btn{flex:1 1 100%}
+  .card{padding:16px}.say q,.map p{font-size:21px}.dose{gap:10px}.dose svg{width:34px}.dose b{font-size:25px}.map svg{width:92px;opacity:.75}
+  .uses{grid-template-columns:1fr}.apps ul{display:grid;grid-template-columns:repeat(4,1fr);width:100%}.apps li{flex-direction:column;font-size:14px;gap:6px}.apps .ic{width:54px;height:54px;border-radius:15px}.apps .ic img{width:32px;height:32px}.map svg{display:none}.more li{font-size:15px}
+  .steps{grid-template-columns:1fr}.steps li{padding:22px 0;border-bottom:1px solid var(--line)}
+  .models>div{grid-template-columns:1fr;gap:6px}
+  .get{padding:36px 24px;border-radius:28px}
+}
+</style>
+</head>
+<body>
+<header class="wrap bar">
+  <a class="brand" href="/"><img src="icon-192.png" alt="" />Saathi</a>
+  <nav aria-label="Main"><a href="#phrases">What it does</a><a href="#how">How it works</a><a href="#languages">Languages</a><a href="#sarvam">Sarvam AI</a><a href="#code">Code</a></nav>
+  <a class="btn sm" href="#download">Get the app</a>
+</header>
+
+<main>
+<div class="hero wrap">
+  <h1 id="title" lang="hi-Latn"><span>Bas boliye,</span><span>Saathi saath hai.</span></h1>
+  <p class="lede">Your phone, in your own language. Say what you need in Hindi, Bengali or English, and Saathi gets it ready. You press the last button.</p>
+  <div class="cta"><a class="btn" href="https://github.com/kekubhai/saathi/releases/latest/download/Saathi.apk">Download for Android</a><a class="btn line" id="second" href="#languages">Try the demo</a></div>
+
+  <div class="stage">
+    <div class="lang" role="group" aria-label="Headline language" style="--d:1">
+      <button data-l="hi-Latn" aria-pressed="true">Hinglish</button><button data-l="hi" aria-pressed="false" lang="hi">हिन्दी</button><button data-l="bn" aria-pressed="false" lang="bn">বাংলা</button><button data-l="en" aria-pressed="false">English</button>
+    </div>
+    <div class="view">
+      <div class="ring"></div><div class="sun"></div>
+      <div class="phone" role="img" aria-label="Phone screen: a call to Mummy is ready, and the call button is waiting to be pressed">
+        <div class="call"><img src="media/mummy.jpg" alt="" />
+          <div class="top"><span>Saathi</span><span class="live"><i></i>Ready</span></div>
+          <div class="who"><b>Mummy</b><span>You press Call</span></div>
+          <div class="dial"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 006.6 6.6l2.2-2.2a1 1 0 011-.25 11.4 11.4 0 003.6.57 1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.57a1 1 0 01-.25 1z"/></svg></div>
+        </div>
+      </div>
+    </div>
+    <div class="card say" style="--d:0"><q lang="hi-Latn">Mummy ko call lagao</q><div class="bars" aria-hidden="true"></div></div>
+    <div class="card map" style="--d:2"><p lang="bn">গুগল ম্যাপস খোলো</p><div class="hd"><span class="ic"><img src="apps/maps.svg" alt="" /></span><small>Google Maps opens</small></div>
+      <svg viewBox="0 0 134 110" fill="none" aria-hidden="true"><path d="M10 110C20 74 58 88 66 60S98 50 104 30" stroke="#fff" stroke-width="13" stroke-linecap="round"/><path d="M10 110C20 74 58 88 66 60S98 50 104 30" stroke="#176b52" stroke-width="4" stroke-dasharray="1 9" stroke-linecap="round"/><path d="M104 4a15 15 0 00-15 15c0 11 15 24 15 24s15-13 15-24a15 15 0 00-15-15z" fill="#431a15"/><circle cx="104" cy="19" r="5.5" fill="#fff"/></svg></div>
+    <div class="card dose" style="--d:3"><svg viewBox="0 0 50 50" aria-hidden="true"><g transform="rotate(-40 25 25)"><rect x="3" y="14" width="44" height="22" rx="11" fill="#fff"/><path d="M25 14h11a11 11 0 010 22H25z" fill="#431a15"/></g></svg><div><small>Dawa, kal subah</small><b>8:00 AM</b></div></div>
+    <div class="card wa" style="--d:4"><div class="hd"><span class="ic"><img src="apps/whatsapp.svg" alt="" /></span><small>WhatsApp to Rahul</small></div><div class="msg">Reached home</div><div class="foot"><span>You press Send</span><svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="17" fill="#176b52"/><path d="M10 24.5L26 17 10 9.500v5.800L20 17l-10 1.700z" fill="#fff"/></svg></div></div>
+  </div>
+  <div class="apps"><span>Works with apps you already use</span><ul><li><span class="ic"><img src="apps/whatsapp.svg" alt="" /></span>WhatsApp</li><li><span class="ic"><img src="apps/youtube.svg" alt="" /></span>YouTube</li><li><span class="ic"><img src="apps/maps.svg" alt="" /></span>Maps</li><li><span class="ic"><img src="apps/uber.svg" alt="" /></span>Uber</li><li><span class="ic"><img src="apps/play.svg" alt="" /></span>Play Store</li><li><span class="ic"><img src="apps/zomato.svg" alt="" /></span>Zomato</li><li><span class="ic"><img src="apps/swiggy.svg" alt="" /></span>Swiggy</li><li><span class="ic"><img src="apps/spotify.svg" alt="" /></span>Spotify</li></ul></div>
+</div>
+
+<section class="langs" id="languages"><div class="wrap">
+  <div class="head"><h2>India speaks in many languages. Saathi is learning them.</h2><p class="intro">Pick a language and try one command. Hindi, Bengali and English work today, and you can hear Saathi reply in Sarvam's voice.</p></div>
+  <div class="try">
+    <div class="picks">
+      <div class="tier"><h3>Working today</h3><div><button lang="hi" data-k="hi" class="now" aria-pressed="false" aria-label="Hindi">हिन्दी</button><button lang="bn" data-k="bn" class="now" aria-pressed="false" aria-label="Bengali">বাংলা</button><button lang="en" data-k="en" class="now" aria-pressed="false" aria-label="English">English</button></div></div>
+      <div class="tier"><h3>Next: speak and listen</h3><div><button lang="ta" data-k="ta" class="next" aria-pressed="false" aria-label="Tamil">தமிழ்</button><button lang="te" data-k="te" class="next" aria-pressed="false" aria-label="Telugu">తెలుగు</button><button lang="mr" data-k="mr" class="next" aria-pressed="false" aria-label="Marathi">मराठी</button><button lang="gu" data-k="gu" class="next" aria-pressed="false" aria-label="Gujarati">ગુજરાતી</button><button lang="kn" data-k="kn" class="next" aria-pressed="false" aria-label="Kannada">ಕನ್ನಡ</button><button lang="ml" data-k="ml" class="next" aria-pressed="false" aria-label="Malayalam">മലയാളം</button><button lang="pa" data-k="pa" class="next" aria-pressed="false" aria-label="Punjabi">ਪੰਜਾਬੀ</button><button lang="or" data-k="or" class="next" aria-pressed="false" aria-label="Odia">ଓଡ଼ିଆ</button></div></div>
+      <div class="tier"><h3>Then: 12 more it can understand</h3><p class="later"><span lang="as" title="Assamese">অসমীয়া</span><span lang="ur" title="Urdu">اردو</span><span lang="ne" title="Nepali">नेपाली</span><span lang="mai" title="Maithili">मैथिली</span><span lang="kok" title="Konkani">कोंकणी</span><span lang="sa" title="Sanskrit">संस्कृतम्</span><span lang="sd" title="Sindhi">سنڌي</span><span lang="ks" title="Kashmiri">کٲشُر</span><span lang="doi" title="Dogri">डोगरी</span><span lang="brx" title="Bodo">बड़ो</span><span lang="mni" title="Manipuri">মৈতৈলোন্</span><span lang="sat" title="Santali">ᱥᱟᱱᱛᱟᱲᱤ</span></p></div>
+    </div>
+    <div class="demo" id="demo-box" data-step="0">
+      <div class="dtop"><span id="d-name"></span><span class="st" id="d-st"></span></div>
+      <p class="you" id="d-q"></p>
+      <div class="bars" aria-hidden="true"></div>
+      <div class="opens"><span class="ic"><img src="apps/youtube.svg" alt="" /></span><div><b>YouTube</b><small id="d-note"></small></div></div>
+      <p class="reply" id="d-a"></p>
+      <button class="play" id="d-play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.500v15l13-7.500z"/></svg><span></span></button>
+    </div>
+  </div>
+  <p class="src">Sarvam's Saaras model already recognises <a href="https://docs.sarvam.ai/api/api-guides-tutorials/models/saaras">22 Indian languages</a>, and Bulbul speaks <a href="https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul">10 of them</a>. Our plan is to bring them into Saathi in that order. Languages marked “Next” and “Then” are planned, not in the app yet.</p>
+</div></section>
+
+<section id="phrases"><div class="wrap">
+  <div class="head"><h2>Say it once. The right app opens, ready to go.</h2><p class="intro">Saathi does the finding and typing in the apps you use every day. The final tap stays with you.</p></div>
+  <div class="uses">
+    <article style="background:var(--sky)"><h3><span class="ic"><img src="apps/phone.svg" alt="" /></span>Phone</h3><q lang="hi-Latn">Mummy ko call lagao</q><dl><div><dt>Saathi</dt><dd>Finds Mummy in your contacts and opens the dialer</dd></div><div><dt>You</dt><dd>Press Call</dd></div></dl></article>
+    <article style="background:var(--leaf)"><h3><span class="ic"><img src="apps/whatsapp.svg" alt="" /></span>WhatsApp</h3><q lang="en">Send a WhatsApp message to Rahul saying Reached home</q><dl><div><dt>Saathi</dt><dd>Writes the message in the right chat</dd></div><div><dt>You</dt><dd>Press Send</dd></div></dl></article>
+    <article style="background:var(--rose)"><h3><span class="ic"><img src="apps/youtube.svg" alt="" /></span>YouTube</h3><q lang="hi-Latn">YouTube pe purane gaane chalao</q><dl><div><dt>Saathi</dt><dd>Searches YouTube for old songs</dd></div><div><dt>You</dt><dd>Pick one</dd></div></dl></article>
+    <article style="background:var(--marigold)"><h3><span class="ic"><img src="apps/maps.svg" alt="" /></span>Google Maps</h3><q lang="en">Navigate to Howrah station</q><dl><div><dt>Saathi</dt><dd>Shows the place in Maps</dd></div><div><dt>You</dt><dd>Tap Directions</dd></div></dl></article>
+    <article style="background:var(--sand)"><h3><span class="ic"><img src="apps/uber.svg" alt="" /></span>Uber</h3><q lang="en">Book an Uber to Howrah station</q><dl><div><dt>Saathi</dt><dd>Fills in where you are going</dd></div><div><dt>You</dt><dd>Check the price and book</dd></div></dl></article>
+    <article style="background:var(--sky)"><h3><span class="ic"><img src="apps/play.svg" alt="" /></span>Play Store</h3><q lang="hi-Latn">Play Store pe Subway Surfers download karo</q><dl><div><dt>Saathi</dt><dd>Finds the app and asks before installing</dd></div><div><dt>You</dt><dd>Say yes</dd></div></dl></article>
+  </div>
+  <div class="more"><h3>Or open any app on your phone by its name</h3><ul><li><span class="ic"><img src="apps/zomato.svg" alt="" /></span><q lang="hi-Latn">Zomato kholo</q></li><li><span class="ic"><img src="apps/swiggy.svg" alt="" /></span><q lang="hi">स्विगी खोलो</q></li><li><span class="ic"><img src="apps/spotify.svg" alt="" /></span><q lang="bn">স্পটিফাই খোলো</q></li><li><span class="ic"><img src="apps/instagram.svg" alt="" /></span><q lang="hi-Latn">Instagram kholo</q></li><li><span class="ic"><img src="apps/gmail.svg" alt="" /></span><q lang="hi-Latn">Gmail kholo</q></li><li><span class="ic"><img src="apps/chrome.svg" alt="" /></span><q lang="hi-Latn">Chrome kholo</q></li></ul></div>
+</div></section>
+
+<section id="demo" hidden><div class="wrap"><div class="head" style="text-align:center"><h2>Watch Saathi at work.</h2></div><video id="demo-video" playsinline controls preload="none"></video></div></section>
+
+<section id="how" style="padding-top:0"><div class="wrap">
+  <div class="head"><h2>Tap, speak, check.</h2></div>
+  <ol class="steps">
+    <li><b>Tap and speak</b><p>A floating button stays with you, so you can talk while WhatsApp or YouTube is open.</p></li>
+    <li><b>Saathi gets it ready</b><p>Everyday commands are understood on the phone itself. Everything else goes to Sarvam's models.</p></li>
+    <li><b>You finish it</b><p>Check what's on screen, then press Call or Send yourself.</p></li>
+  </ol>
+</div></section>
+
+<section class="sarvam" id="sarvam"><div class="wrap">
+  <div class="head"><h2>Built on Sarvam, for how India speaks.</h2></div>
+  <div class="models">
+    <div><b>Saaras</b><em>listens</em><p>Turns your speech into text in Hindi, Bengali and English.</p></div>
+    <div><b>Sarvam 105B</b><em>understands</em><p>Answers your question, or suggests one action for the phone to check.</p></div>
+    <div><b>Bulbul</b><em>speaks</em><p>Reads the answer aloud in a natural Indian voice, Shubh or Ritu.</p></div>
+  </div>
+</div></section>
+
+<section class="promise"><div class="wrap">
+  <h2>The last button is always yours.</h2>
+  <ul>
+    <li><b>Calls, messages and rides wait for you</b>Saathi prepares them. You press the final button in the app itself.</li>
+    <li><b>Your contact list stays on your phone</b>Names are matched on the device and the list is never uploaded.</li>
+    <li><b>It listens only when you ask</b>Listening starts when you tap, and you can stop it at any time.</li>
+  </ul>
+</div></section>
+
+<section id="download"><div class="wrap"><div class="get">
+  <div><h2>Try it on your phone.</h2><div class="cta"><a class="btn" href="https://github.com/kekubhai/saathi/releases/latest/download/Saathi.apk">Download Saathi</a></div>
+  <p class="note">For Android 7 or newer. This is an early test build, not yet on the Play Store. AI answers need an access token from our team. Everyday commands work without one.</p></div>
+  <ol><li>Open this page on your Android phone and download the app.</li><li>Open the file. If Android asks, allow installs from your browser.</li><li>Allow the microphone, tap the button and say <b>“YouTube kholo”</b>.</li></ol>
+</div></div></section>
+
+<section class="dev" id="code"><div class="wrap">
+  <div><h2>The code is public.</h2><p class="intro">An Expo and Kotlin app, with a Go server that keeps every key off the phone.</p><p style="margin-top:26px"><a class="btn line" href="https://github.com/kekubhai/saathi">View on GitHub</a></p></div>
+<pre><i># Get the code</i>
+git clone https://github.com/kekubhai/saathi
+
+<i># Start the server</i>
+cd saathi/apps/api
+npm ci && cp .env.example .env
+go run ./cmd/server
+
+<i># Run on a phone connected by USB</i>
+cd ../mobile
+npm ci && npm run android</pre>
+</div></section>
+</main>
+
+<footer><div class="wrap"><span>Saathi by team Two Bytes, for the Sarvam Year-End Hackathon 2026</span><span><a href="https://github.com/kekubhai/saathi/blob/main/docs/privacy.md">Privacy</a></span><span>Photo for illustration: <a href="https://www.flickr.com/photos/23022509@N00/886526017">“Woman” by ftbester</a>, cropped, <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a></span><span>App names and logos belong to their owners. Saathi is not affiliated with them.</span></div></footer>
+
+<script>
+const H={"hi-Latn":["Bas boliye,","Saathi saath hai."],hi:["बस बोलिए,","साथी साथ है।"],bn:["শুধু বলুন,","সাথী সঙ্গে আছে।"],en:["Just speak,","Saathi is with you."]};
+const title=document.getElementById("title"),btns=[...document.querySelectorAll(".lang button")];
+btns.forEach(b=>b.onclick=()=>{title.lang=b.dataset.l;[...title.children].forEach((s,i)=>s.textContent=H[b.dataset.l][i]);btns.forEach(x=>x.setAttribute("aria-pressed",x===b))});
+document.querySelectorAll(".bars").forEach(el=>el.innerHTML=[10,18,28,16,24,30,20,12,26,18,30,22,14,24,16,28,18,10,20,12].map((h,n)=>`<i style="--h:${h}px;--n:${n}"></i>`).join(""));
+// Language demo
+const L={"hi": {"n": "Hindi", "q": "यूट्यूब खोलो", "a": "ठीक है, यूट्यूब खुल रहा है।"}, "bn": {"n": "Bengali", "q": "ইউটিউব খোলো", "a": "ঠিক আছে, ইউটিউব খুলছে।"}, "en": {"n": "English", "q": "Open YouTube", "a": "Okay, opening YouTube."}, "ta": {"n": "Tamil", "q": "யூடியூப் திற", "a": ""}, "te": {"n": "Telugu", "q": "యూట్యూబ్ తెరువు", "a": ""}, "mr": {"n": "Marathi", "q": "यूट्यूब उघड", "a": ""}, "gu": {"n": "Gujarati", "q": "યુટ્યુબ ખોલો", "a": ""}, "kn": {"n": "Kannada", "q": "ಯೂಟ್ಯೂಬ್ ತೆರೆ", "a": ""}, "ml": {"n": "Malayalam", "q": "യൂട്യൂബ് തുറക്കൂ", "a": ""}, "pa": {"n": "Punjabi", "q": "ਯੂਟਿਊਬ ਖੋਲ੍ਹੋ", "a": ""}, "or": {"n": "Odia", "q": "ୟୁଟ୍ୟୁବ ଖୋଲ", "a": ""}};
+const $=i=>document.getElementById(i),box=$("demo-box"),picks=[...document.querySelectorAll(".picks button")],calm=matchMedia("(prefers-reduced-motion:reduce)").matches;
+let key,timer,sound;
+function hush(){if(sound){sound.pause();sound=null}box.classList.remove("talk")}
+function show(k){
+  clearTimeout(timer);hush();key=k;const d=L[k];
+  picks.forEach(b=>b.setAttribute("aria-pressed",b.dataset.k===k));
+  $("d-name").textContent=d.n;$("d-st").textContent=d.a?"Working today":"Planned";$("d-st").className="st"+(d.a?"":" plan");
+  $("d-a").textContent=d.a;$("d-a").lang=k;$("d-q").lang=k;$("d-note").textContent=d.a?"Opens on your phone":"What it will do";
+  $("d-play").disabled=!d.a;$("d-play").lastElementChild.textContent=d.a?"Hear Saathi reply":"Saathi's voice comes with this language";
+  if(calm){$("d-q").textContent="“"+d.q+"”";box.dataset.step=2;return}
+  box.dataset.step=1;const w=d.q.split(" ");let n=0;$("d-q").textContent="";
+  (function next(){if(n<w.length){$("d-q").textContent="“"+w.slice(0,++n).join(" ")+(n===w.length?"”":"");timer=setTimeout(next,420)}else box.dataset.step=2})();
+}
+picks.forEach(b=>b.onclick=()=>{show(b.dataset.k);const y=box.getBoundingClientRect();if(y.bottom>innerHeight||y.top<0)box.scrollIntoView({block:"center",behavior:calm?"auto":"smooth"})});
+$("d-play").onclick=()=>{hush();const s=sound=new Audio("voice/"+key+".wav");s.onended=()=>{if(sound===s)hush()};box.classList.add("talk");s.play().catch(()=>{if(sound===s)hush()})};
+show("hi");
+// The demo section and button appear once site/public/media/demo.mp4 exists.
+fetch("media/demo.mp4",{method:"HEAD"}).then(r=>{if(!r.ok||!(r.headers.get("content-type")||"").startsWith("video"))return;
+  const v=document.getElementById("demo-video"),s=document.getElementById("second");v.src="media/demo.mp4";document.getElementById("demo").hidden=false;s.href="#demo";s.textContent="Watch the video"}).catch(()=>{});
+</script>
+</body>
+</html>
