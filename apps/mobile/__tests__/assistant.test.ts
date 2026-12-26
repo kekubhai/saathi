@@ -12,6 +12,7 @@ import {
   useAssistant,
 } from "../services/assistant";
 import { local, policy, schema } from "../services/policy";
+jest.mock("expo-constants", () => ({ expoConfig: { version: "test" } }));
 jest.mock("expo-modules-core", () => ({
   requireNativeModule: () => ({
     stop: jest.fn(),
@@ -748,4 +749,26 @@ describe("opt-in Sarvam voice", () => {
     expect(last()).toMatch(/internet/);
     expect(state().phase).toBe("Error");
   });
+});
+test("with AI off it says so instead of only refusing", async () => {
+  useMemory.setState({ prefs: { cloud: "off" } });
+  await submit("find a good biryani near me");
+  expect(api).not.toHaveBeenCalled();
+  expect(last()).toMatch(/AI answers and commands/);
+});
+test("the activity log leaves out who and what a message is about", async () => {
+  useMemory.setState({ prefs: { cloud: "on", logs: "on" } });
+  jest.mocked(api).mockResolvedValue({ saved: 1 });
+  await submit("call Mummy");
+  await submit("Open WhatsApp");
+  await new Promise((r) => setTimeout(r, 1700));
+  const sent = JSON.stringify(
+    jest
+      .mocked(api)
+      .mock.calls.filter((c) => c[0] === "events")
+      .map((c) => c[3]),
+  );
+  expect(sent).toMatch(/Open WhatsApp/);
+  expect(sent).toMatch(/open_dialer/);
+  expect(sent).not.toMatch(/mummy|9999999999/i);
 });

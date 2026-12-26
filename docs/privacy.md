@@ -18,3 +18,11 @@ Sarvam is off by default. When you choose a Sarvam voice in Settings, each tap o
 
 ## Optional speech services
 If this phone has no offline speech for your language, the app asks once before using the phone's own speech service. That service may transmit audio to its provider. The choice is saved as Use phone speech service in Settings, where you can turn it off. To open apps by name, or to show your apps when you ask, the app reads the names and icons of installed apps on the phone. That list is never stored or sent. The browser demo uses browser speech recognition after an explicit tap and may also use a network provider. It only previews matched commands.
+
+## Activity log
+
+Off by default. "Share activity log" in Settings sends each step to the server as text: what was heard, the action chosen, the safety decision, the result, what Saathi said and any error, plus a few settings such as whether AI is on. It exists to find problems during testing.
+
+A sentence the user says can contain names or private details, so the setting says so. Recordings, the contact list and screen content are never included. Contact names, addresses, reminders and messages are replaced with [private] when Saathi recognises that a command is about them. Text that looks like a PIN, OTP or password is hidden on the phone and again on the server.
+
+Rows belong to one access token and anyone holding that token can read them at `/logs`. They are never shown after seven days and are deleted on the next upload. "Delete all personal data" also asks the server to delete them.

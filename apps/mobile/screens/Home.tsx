@@ -69,6 +69,7 @@ import {
 import { contactLabel } from "../services/contacts";
 import { unsafe } from "../services/policy";
 import { sarvam } from "../services/sarvam";
+import { clearLog } from "../services/log";
 
 const name = Constants.expoConfig?.name ?? "Saathi";
 const headerButton = {
@@ -1081,6 +1082,15 @@ export default function Home() {
               })
             }
           />
+          <Label bold>Activity log</Label>
+          <Label muted>
+            For testing. While on, what you say, what Saathi says and does, and
+            any errors are saved as text on your server for 7 days, so problems
+            can be found. A sentence you say can include names or private
+            details. Voice recordings, your contact list and your screen are
+            never saved. Anyone with your access token can read it.
+          </Label>
+          {toggle("Share activity log", "logs")}
         </>
       )}
       <Button
@@ -1089,9 +1099,10 @@ export default function Home() {
         press={() =>
           ask(
             "Erase this phone’s data?",
-            "This removes reminders, saved details, preferences, history and your server token.",
+            "This removes reminders, saved details, preferences, history and your server token. It also asks the server to delete your activity log.",
             async () => {
               stop(true);
+              await clearLog();
               if (native.isLive()) await native.endLive();
               await native.setNotch(false, true);
               setNotch(false);
